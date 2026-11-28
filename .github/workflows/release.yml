@@ -1,0 +1,127 @@
+# Cada push a main: pruebas → versión semántica → compilación Release (Windows + Linux) → firma del actualizador
+# → GitHub Release con instaladores, firmas y latest.json. Si algo falla no se publica nada.
+# Sin bucles: los eventos creados con GITHUB_TOKEN no disparan workflows y las etiquetas no coinciden con el filtro de ramas.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", ".gitignore", "LICENSE"]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+  version:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      notes: ${{ steps.v.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: v
+        run: bash scripts/next-version.sh
+
+  create-release:
+    needs: version
+    runs-on: ubuntu-latest
+    outputs:
+      id: ${{ steps.r.outputs.result }}
+    steps:
+      - id: r
+        uses: actions/github-script@v7
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+          NOTES: ${{ needs.version.outputs.notes }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            // Borradores huérfanos de intentos fallidos con la misma etiqueta.
+            const all = await github.paginate(github.rest.repos.listReleases, { owner, repo, per_page: 100 });
+            for (const r of all.filter((r) => r.draft && r.tag_name === process.env.TAG)) {
+              await github.rest.repos.deleteRelease({ owner, repo, release_id: r.id });
+            }
+            const { data } = await github.rest.repos.createRelease({
+              owner, repo, tag_name: process.env.TAG, target_commitish: context.sha,
+              name: `MisterCommissions ${process.env.TAG}`, body: process.env.NOTES, draft: true, prerelease: false,
+            });
+            return data.id;
+
+  build:
+    needs: [version, create-release]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            args: --bundles nsis
+          - os: ubuntu-22.04
+            args: --bundles appimage,deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencias de Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libdbus-1-dev pkg-config
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+      - run: npm ci
+      - run: node scripts/set-version.mjs ${{ needs.version.outputs.version }}
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.id }}
+          tagName: ${{ needs.version.outputs.tag }}
+          args: ${{ matrix.args }}
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
+
+  publish:
+    needs: [create-release, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          ID: ${{ needs.create-release.outputs.id }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const id = Number(process.env.ID);
+            const { data: assets } = await github.rest.repos.listReleaseAssets({ owner, repo, release_id: id, per_page: 100 });
+            const names = assets.map((a) => a.name);
+            core.info(names.join("\n"));
+            for (const need of ["latest.json", ".exe.sig", ".AppImage.sig"]) {
+              if (!names.some((n) => n.endsWith(need))) core.setFailed(`Falta ${need}; la versión no se publica.`);
+            }
+            if (process.exitCode) return;
+            await github.rest.repos.updateRelease({ owner, repo, release_id: id, draft: false, make_latest: "true" });

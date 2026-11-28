@@ -1,0 +1,70 @@
+<script lang="ts" module>
+  // Iconografía propia de trazo uniforme (24×24, 1.6 px).
+  export const PATHS: Record<string, string> = {
+    dashboard: "M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z",
+    briefcase: "M4 8h16v11H4zM9 8V5h6v3M4 13h16",
+    users: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.5c1.8.8 3 2.9 3 5.5",
+    calendar: "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4",
+    clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3 2",
+    wallet: "M4 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4zM4 7V6a2 2 0 0 1 2-2h10M16 13.5h.01",
+    file: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
+    calculator: "M6 3h12v18H6zM9 7h6M9 11h.01M12 11h.01M15 11h.01M9 14h.01M12 14h.01M15 14h.01M9 17h.01M12 17h.01M15 17h.01",
+    sparkles: "M12 4l1.6 4.4L18 10l-4.4 1.6L12 16l-1.6-4.4L6 10l4.4-1.6zM18 15l.8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8z",
+    archive: "M3 5h18v4H3zM5 9v10h14V9M10 13h4",
+    settings: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 15.1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 4.2V4a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
+    search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4",
+    plus: "M12 5v14M5 12h14",
+    x: "M6 6l12 12M18 6L6 18",
+    check: "M5 12.5l4.5 4.5L19 7.5",
+    right: "M9 6l6 6-6 6",
+    left: "M15 6l-6 6 6 6",
+    down: "M6 9l6 6 6-6",
+    edit: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
+    copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+    trash: "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3",
+    play: "M7 5v14l12-7z",
+    pause: "M8 5v14M16 5v14",
+    stop: "M6 6h12v12H6z",
+    film: "M4 4h16v16H4zM8 4v16M16 4v16M4 8h4M4 12h4M4 16h4M16 8h4M16 12h4M16 16h4",
+    music: "M9 18V6l11-2v12M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
+    user: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21c0-4.4 3.6-8 8-8s8 3.6 8 8",
+    layers: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5M3 17.5l9 5 9-5",
+    cube: "M12 3l8 4.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12L4 7.5M12 12v9",
+    bone: "M7 9.5L14.5 17M6.5 5a2.5 2.5 0 0 0-2 4 2.5 2.5 0 0 0 3.5 2l6 6a2.5 2.5 0 0 0 2 3.5 2.5 2.5 0 0 0 4-2 2.5 2.5 0 0 0-2-4l-6-6a2.5 2.5 0 0 0-2-3.5 2.5 2.5 0 0 0-3.5 0z",
+    pen: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z",
+    scissors: "M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM20 4L8.1 15.9M14.5 14.5L20 20M8.1 8.1L12 12",
+    grid: "M4 4h16v16H4zM4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16",
+    menu: "M4 6h16M4 12h16M4 18h10",
+    star: "M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z",
+    dot: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
+    list: "M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01",
+    kanban: "M4 4h4v16H4zM10 4h4v10h-4zM16 4h4v13h-4z",
+    cards: "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+    link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
+    clip: "M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.7 17.2a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8",
+    alert: "M12 4l9 16H3zM12 10v4M12 17h.01",
+    refresh: "M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5",
+    download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+    upload: "M12 20V9M7 14l5-5 5 5M5 4h14",
+    sun: "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4",
+    moon: "M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z",
+    external: "M14 4h6v6M20 4l-9 9M18 14v6H4V6h6",
+    undo: "M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3",
+    more: "M5 12h.01M12 12h.01M19 12h.01",
+    sidebar: "M4 4h16v16H4zM9 4v16",
+    filter: "M4 5h16l-6 7.5V19l-4 2v-8.5z",
+    bolt: "M13 3L5 13h6l-1 8 8-10h-6z",
+    image: "M4 5h16v14H4zM4 15l4.5-4.5 4 4 2.5-2.5L20 17M15.5 9.5h.01",
+    send: "M21 3L10 14M21 3l-7 18-4-7-7-4z",
+    shield: "M12 3l8 3v6c0 5-3.4 8.3-8 9-4.6-.7-8-4-8-9V6z",
+    swap: "M7 7h13l-4-4M17 17H4l4 4",
+  };
+</script>
+
+<script lang="ts">
+  let { name, size = 16, stroke = 1.6, class: cls = "" }: { name: string; size?: number; stroke?: number; class?: string } = $props();
+</script>
+
+<svg class={cls} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width={stroke} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d={PATHS[name] ?? PATHS.dot} />
+</svg>
