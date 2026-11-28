@@ -52,7 +52,7 @@ export async function checkUpdates(manual = false) {
       upd.upToDate = true;
     }
   } catch (e) {
-    upd.error = manual ? `No se pudo comprobar: ${e}` : "";
+    upd.error = manual ? `No se pudo comprobar: ${e}` : `La comprobación automática falló (${new Date().toLocaleString("es-MX")}): ${e}`;
   } finally {
     upd.checking = false;
   }

@@ -1,7 +1,6 @@
 <script lang="ts">
   import { api, all, type Row } from "../api";
   import { app, run, bump, go, openCommission, toast, opts } from "../state.svelte";
-  import { money } from "../fmt";
   import Icon from "../components/Icon.svelte";
   import ListInput from "../components/ListInput.svelte";
 
