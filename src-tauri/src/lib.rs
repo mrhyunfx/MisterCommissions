@@ -1,6 +1,10 @@
+pub mod agent;
+pub mod agent_cmds;
 pub mod ai;
+pub mod brief;
 pub mod commands;
 pub mod db;
+pub mod discord;
 pub mod domain;
 pub mod error;
 pub mod export;
@@ -9,13 +13,17 @@ pub mod fx;
 pub mod money;
 pub mod paypal;
 pub mod planner;
+pub mod production;
 pub mod quotes;
 pub mod relaunch;
 pub mod schema;
 pub mod secrets;
 pub mod settings;
+pub mod stats;
 pub mod timer;
+pub mod tools;
 
+use agent_cmds::*;
 use commands::*;
 use std::sync::Mutex;
 use tauri::Manager;
@@ -29,7 +37,11 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             // Datos del usuario fuera del directorio de instalación: las actualizaciones nunca los tocan.
-            let dir = app.path().app_data_dir()?;
+            // MC_DATA_DIR permite probar con datos aislados sin tocar los reales.
+            let dir = match std::env::var_os("MC_DATA_DIR") {
+                Some(d) => std::path::PathBuf::from(d),
+                None => app.path().app_data_dir()?,
+            };
             std::fs::create_dir_all(&dir)?;
             let dbp = dir.join("mistercommissions.db");
             let (conn, init_error) = match db::open(&dbp, &dir.join("backups")) {
@@ -46,8 +58,12 @@ pub fn run() {
                 dir,
                 init_error: Mutex::new(init_error),
                 model: Mutex::new(None),
+                agent_busy: Default::default(),
+                inbox_busy: Default::default(),
             });
             spawn_reminders(app.handle().clone());
+            spawn_discord(app.handle().clone());
+            spawn_inbox(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -103,6 +119,23 @@ pub fn run() {
             ai_assist,
             releases_history,
             prepare_update_relaunch,
+            agent_chat,
+            agent_status,
+            agent_run,
+            agent_approve,
+            agent_reject,
+            agent_undo,
+            inbox_add,
+            inbox_retry,
+            read_text_file,
+            production_overview,
+            production_apply,
+            project_estimate,
+            brief_get,
+            discord_set_token,
+            discord_clear_token,
+            discord_status,
+            discord_poll,
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar MisterCommissions");

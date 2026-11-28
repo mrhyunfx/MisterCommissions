@@ -21,8 +21,13 @@
   import Assistant from "./lib/pages/Assistant.svelte";
   import Archive from "./lib/pages/Archive.svelte";
   import Settings from "./lib/pages/Settings.svelte";
+  import Inbox from "./lib/pages/Inbox.svelte";
+  import AgentBar from "./lib/components/AgentBar.svelte";
+  import AgentPanel from "./lib/components/AgentPanel.svelte";
+  import { agent, startAgentEvents } from "./lib/agent.svelte";
 
   const NAV: { id: PageId; label: string; icon: string }[] = [
+    { id: "inbox", label: "Inbox", icon: "inbox" },
     { id: "dashboard", label: "Dashboard", icon: "dashboard" },
     { id: "commissions", label: "Comisiones", icon: "briefcase" },
     { id: "clients", label: "Clientes", icon: "users" },
@@ -31,7 +36,7 @@
     { id: "finance", label: "Finanzas", icon: "wallet" },
     { id: "quotes", label: "Cotizaciones", icon: "file" },
     { id: "calculators", label: "Calculadoras", icon: "calculator" },
-    { id: "assistant", label: "Asistente IA", icon: "sparkles" },
+    { id: "assistant", label: "Agente IA", icon: "sparkles" },
     { id: "archive", label: "Archivo", icon: "archive" },
   ];
 
@@ -54,6 +59,7 @@
         await Promise.all([loadSettings(), loadCategories(), refreshRunning()]);
         app.sidebarCollapsed = localStorage.getItem("sidebar") === "1";
         ready = true;
+        startAgentEvents();
         startAutoCheck();
       } catch (e) {
         fatal = String(e);
@@ -168,7 +174,9 @@
 
     <main class="main">
       <header class="top">
-        <div class="row grow">
+        {#if app.page !== "dashboard" && app.page !== "assistant"}<AgentBar />{:else}<span class="grow"></span>{/if}
+        {#if agent.status?.pending_approvals}<button class="chip amber" title="Acciones del agente pendientes de aprobar" onclick={() => go("assistant")}>{agent.status.pending_approvals} por aprobar</button>{/if}
+        <div class="row" style="flex: none">
           {#each app.running as r (r.id)}
             <div class="timer">
               <span class="pulse"></span>
@@ -186,12 +194,13 @@
         <button class="icon-btn" title="Cambiar tema" onclick={() => setSetting("theme", app.settings.theme === "light" ? "dark" : "light")}>
           <Icon name={app.settings.theme === "light" ? "moon" : "sun"} />
         </button>
-        <button class="btn primary sm" onclick={() => (newCommission = true)} title="Nueva comisión (Ctrl+N)"><Icon name="plus" size={14} />Nueva comisión</button>
+        <button class="icon-btn" onclick={() => (newCommission = true)} title="Nueva comisión manual (Ctrl+N)"><Icon name="plus" /></button>
       </header>
       <div class="content">
         {#key app.page}
           <div class="page fade-in">
-            {#if app.page === "dashboard"}<Dashboard />
+            {#if app.page === "inbox"}<Inbox />
+            {:else if app.page === "dashboard"}<Dashboard />
             {:else if app.page === "commissions"}<Commissions />
             {:else if app.page === "clients"}<Clients />
             {:else if app.page === "calendar"}<CalendarPage />
@@ -217,6 +226,7 @@
     {/if}
   </div>
 
+  <AgentPanel />
   <Palette onnew={(k) => (k === "commission" ? (newCommission = true) : (newClient = true))} />
 
   <Modal bind:open={newCommission} title="Nueva comisión" width={720}>

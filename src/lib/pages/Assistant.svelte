@@ -3,9 +3,14 @@
   import { app, run, bump, go, openCommission, toast, opts } from "../state.svelte";
   import Icon from "../components/Icon.svelte";
   import ListInput from "../components/ListInput.svelte";
+  import AgentBar from "../components/AgentBar.svelte";
+  import { agent, openRun, approve, reject, md, TOOL_LABEL } from "../agent.svelte";
+  import { dateTime } from "../fmt";
 
   let status: any = $state(null);
-  let tab = $state<"import" | "actions" | "usage">(app.pageArgs.commission ? "actions" : "import");
+  let tab = $state<"agent" | "import" | "actions" | "usage">(app.pageArgs.commission ? "actions" : "agent");
+  let runs: Row[] = $state([]);
+  let proposals: Row[] = $state([]);
   let text = $state("");
   let image = $state<string | null>(null);
   let busy = $state(false);
@@ -24,6 +29,8 @@
     api.call("ai_status").then((s) => (status = s));
     all("commissions", { filters: { archived: false }, order: "id", desc: true }).then((r) => (commissions = r));
     api.list("ai_requests", { limit: 100 }).then((p) => (requests = p.rows));
+    api.list("ai_runs", { limit: 60 }).then((p) => (runs = p.rows));
+    api.list("ai_actions", { filters: { status: "proposed" }, limit: 200 }).then((p) => (proposals = p.rows));
   });
 
   function onPaste(e: ClipboardEvent) {
@@ -104,9 +111,10 @@
 </script>
 
 <div class="page-head">
-  <div><h1>Asistente IA</h1><p>Especializado en comisiones creativas. Sugiere; tú revisas y confirmas. Nunca guarda, paga ni envía nada por sí mismo.</p></div>
+  <div><h1>Agente IA</h1><p>Administra la app por ti: escribe instrucciones normales y el agente consulta, crea, actualiza y planifica. Nunca paga, confirma pagos ni envía mensajes; lo sensible espera tu aprobación.</p></div>
   <div class="seg">
-    <button class:on={tab === "import"} onclick={() => (tab = "import")}>Smart Commission Import</button>
+    <button class:on={tab === "agent"} onclick={() => (tab = "agent")}>Agente</button>
+    <button class:on={tab === "import"} onclick={() => (tab = "import")}>Importación revisada</button>
     <button class:on={tab === "actions"} onclick={() => (tab = "actions")}>Acciones</button>
     <button class:on={tab === "usage"} onclick={() => (tab = "usage")}>Consumo</button>
   </div>
@@ -116,7 +124,42 @@
   <div class="alert blue" style="margin-bottom: 12px"><Icon name="shield" /><div class="grow small">Configura tu API key de OpenRouter para usar el asistente. Se guarda en el Administrador de credenciales del sistema, nunca en archivos. El resto de MisterCommissions funciona sin ella.</div><button class="btn sm" onclick={() => go("settings", { tab: "ai" })}>Configurar</button></div>
 {/if}
 
-{#if tab === "import"}
+{#if tab === "agent"}
+  <AgentBar big />
+  <div class="row wrap small" style="margin: 10px 0">
+    <span class="muted">Modo:</span>
+    <div class="seg">
+      {#each [["automatic", "Automático"], ["supervised", "Supervisado"], ["assisted", "Asistido"]] as [k, l]}
+        <button class:on={(app.settings.autonomy ?? "automatic") === k} onclick={async () => { await run(api.call("settings_set", { key: "autonomy", value: k })); app.settings.autonomy = k; bump(); }}>{l}</button>
+      {/each}
+    </div>
+    <span class="tiny muted">{(app.settings.autonomy ?? "automatic") === "automatic" ? "Ejecuta lo rutinario; precios, fechas prometidas y cancelaciones esperan tu aprobación." : (app.settings.autonomy === "supervised" ? "Presenta un plan de acciones agrupadas para aprobarlo de una vez." : "Propone cada acción y espera tu confirmación.")}</span>
+  </div>
+  {#if proposals.length}
+    <div class="card" style="margin-bottom: 12px">
+      <div class="row between"><h3 style="margin: 0">Pendiente de tu aprobación</h3>
+        <div class="row"><button class="btn sm ghost" onclick={() => reject(proposals.map((p) => p.id))}>Descartar todo</button><button class="btn sm primary" onclick={() => approve(proposals.map((p) => p.id))}>Aprobar todo ({proposals.length})</button></div></div>
+      {#each proposals as p (p.id)}
+        <div class="pr">
+          <div class="grow" style="min-width: 0"><b class="small">{TOOL_LABEL[p.tool] ?? p.tool}</b><div class="tiny muted ellipsis">{p.reason ?? ""} · {JSON.stringify(p.args)}</div></div>
+          <button class="btn sm ghost" onclick={() => openRun(p.run_id)}>Contexto</button>
+          <button class="btn sm primary" onclick={() => approve([p.id])}>Aprobar</button>
+          <button class="btn sm ghost" onclick={() => reject([p.id])}>Descartar</button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+  <div class="runs">
+    {#each runs as r (r.id)}
+      <button class="card runc" onclick={() => openRun(r.id)}>
+        <div class="row between"><span class="small"><b>{r.source === "chat" ? "Tú" : r.source}</b> <span class="muted">· {dateTime(r.created_at)}</span></span>
+          <span class="chip {r.status === 'done' ? 'green' : r.status === 'needs_approval' ? 'amber' : r.status === 'error' ? 'red' : 'blue'}">{r.status === "done" ? "Hecho" : r.status === "needs_approval" ? "Por aprobar" : r.status === "error" ? "Error" : "En curso"}</span></div>
+        <div class="small ellipsis">{r.input}</div>
+        {#if r.summary}<div class="md tiny muted clamp">{@html md(r.summary)}</div>{:else if r.error}<div class="tiny" style="color: var(--red)">{r.error}</div>{/if}
+      </button>
+    {:else}<div class="empty"><Icon name="sparkles" size={28} /><span>Escribe tu primera instrucción: «Agéndame un lyric video para el 20 de diciembre, son 80 dólares y dura 3 minutos».</span></div>{/each}
+  </div>
+{:else if tab === "import"}
   <div class="imp">
     <div class="card col">
       <h3 style="margin: 0">Pega la solicitud</h3>
@@ -245,5 +288,10 @@
   .acts { display: flex; flex-wrap: wrap; gap: 6px; }
   .txt { margin: 0; white-space: pre-wrap; font: 13px/1.55 var(--font); user-select: text; padding: 12px; border-radius: 8px; background: var(--surface-2); max-height: 560px; overflow: auto; }
   .err { color: var(--red); }
+  .pr { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+  .runs { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
+  .runc { display: flex; flex-direction: column; gap: 6px; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+  .runc:hover { border-color: var(--line-strong); }
+  .clamp { max-height: 74px; overflow: hidden; }
   @media (max-width: 1100px) { .imp { grid-template-columns: 1fr; } }
 </style>

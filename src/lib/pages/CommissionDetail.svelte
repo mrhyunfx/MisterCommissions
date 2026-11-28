@@ -27,6 +27,8 @@
   let timerTask = $state<string | number>("");
   let timerMember = $state("");
   let formKey = $state(0);
+  let members: Row[] = $state([]);
+  $effect(() => { api.list("members", { limit: 50 }).then((p) => (members = p.rows)); });
 
   async function load() {
     const r = await run(api.get("commissions", id));
@@ -202,6 +204,10 @@
             <input class="mini num" placeholder="h" title="Duración (h)" value={t.hours ?? ""} onchange={(e) => patchTask(t, { hours: e.currentTarget.value || null })} />
             <input class="mini num" placeholder="peso" title="Peso para el progreso" value={t.weight} onchange={(e) => patchTask(t, { weight: e.currentTarget.value || "1" })} />
             <input class="mini date" type="date" title="Fecha límite" value={t.due_date ?? ""} onchange={(e) => patchTask(t, { due_date: e.currentTarget.value || null })} />
+            <select class="mini who" title="Asignada a" value={t.member_id ?? ""} onchange={(e) => patchTask(t, { member_id: e.currentTarget.value ? Number(e.currentTarget.value) : null })}>
+              <option value="">—</option>{#each members as m (m.id)}<option value={m.id}>{m.name}</option>{/each}
+            </select>
+            {#if t.scheduled_date && !t.done}<span class="tiny muted" title="Día planificado por el planificador">{date(t.scheduled_date, true)}</span>{/if}
             <button class="icon-btn" title="Subir" disabled={i === 0} onclick={() => moveTask(t, -1)}>↑</button>
             <button class="icon-btn" title="Añadir subtarea" onclick={() => { subFor = subFor === t.id ? null : t.id; subText = ""; }}><Icon name="plus" size={14} /></button>
             <button class="icon-btn danger" title="Eliminar" onclick={() => delTask(t)}><Icon name="x" size={14} /></button>
@@ -365,6 +371,7 @@
   .bare.done { color: var(--muted); text-decoration: line-through; }
   .mini { width: 52px; height: 26px; border: 1px solid transparent; background: transparent; border-radius: 5px; padding: 0 5px; font-size: 12px; color: var(--text-2); }
   .mini.date { width: 118px; color-scheme: inherit; }
+  .mini.who { width: 96px; color-scheme: inherit; }
   .mini:hover, .mini:focus { border-color: var(--line-strong); outline: 0; }
   .files { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
   .file { display: grid; grid-template-columns: 44px 1fr auto; align-items: center; gap: 10px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); text-align: left; color: inherit; font: inherit; }

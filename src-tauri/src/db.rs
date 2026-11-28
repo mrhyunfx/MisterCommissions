@@ -5,7 +5,7 @@ use rusqlite::{Connection, DatabaseName, OpenFlags};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/001_init.sql")];
+pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/001_init.sql"), include_str!("../migrations/002_agent.sql")];
 
 fn pragmas(conn: &Connection) -> R<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 4000;")?;

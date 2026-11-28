@@ -19,6 +19,8 @@ pub struct AppState {
     pub dir: PathBuf,
     pub init_error: Mutex<Option<String>>,
     pub model: Mutex<Option<(ai::ModelInfo, Instant)>>,
+    pub agent_busy: std::sync::atomic::AtomicBool,
+    pub inbox_busy: std::sync::atomic::AtomicBool,
 }
 
 pub struct Guard<'a>(MutexGuard<'a, Option<Connection>>);
@@ -343,8 +345,7 @@ pub fn planner_accept(st: St, hours: f64, due: Option<String>, priority: Option<
         Some("low") => 3,
         _ => 2,
     };
-    let r = planner::can_accept(&planner::load_jobs(&c)?, &planner::capacity(&c, today)?, today, hours, due, p);
-    Ok(serde_json::to_value(r)?)
+    crate::production::can_accept(&c, today, hours, due, p, None)
 }
 
 #[tauri::command]
@@ -559,13 +560,13 @@ pub fn open_data_dir(app: AppHandle, st: St) -> R<()> {
 
 // ---------- IA ----------
 
-fn ai_settings(c: &Connection) -> (String, Decimal) {
+pub fn ai_settings(c: &Connection) -> (String, Decimal) {
     let model = settings::get_str(c, "ai_model").unwrap_or_else(|| ai::DEFAULT_MODEL.into());
     let limit = settings::get_str(c, "ai_limit_usd").and_then(|s| money::parse_dec(&s).ok()).unwrap_or(Decimal::new(2, 0));
     (model, limit)
 }
 
-async fn model_info(st: &AppState, client: &ai::Client, model: &str, force: bool) -> R<ai::ModelInfo> {
+pub async fn model_info(st: &AppState, client: &ai::Client, model: &str, force: bool) -> R<ai::ModelInfo> {
     if !force {
         if let Some((m, t)) = st.model.lock().ok().and_then(|g| g.clone()) {
             if m.id == model && t.elapsed() < Duration::from_secs(6 * 3600) {
@@ -580,7 +581,7 @@ async fn model_info(st: &AppState, client: &ai::Client, model: &str, force: bool
     Ok(m)
 }
 
-fn key() -> R<String> {
+pub fn key() -> R<String> {
     secrets::get()?.ok_or_else(|| AppError("Configura tu API key de OpenRouter en Configuración › Inteligencia artificial. El resto de la app funciona sin ella.".into()))
 }
 
@@ -615,6 +616,9 @@ pub async fn ai_check(st: St<'_>) -> R<Value> {
     }
     if !m.images {
         issues.push("El modelo no admite imágenes; solo se podrá importar texto.");
+    }
+    if !m.tools {
+        issues.push("El modelo no admite herramientas (tool calling): el agente administrador queda desactivado.");
     }
     Ok(json!({"model": m, "ok": issues.is_empty() || m.structured_outputs, "issues": issues}))
 }
@@ -843,7 +847,7 @@ pub fn spawn_reminders(app: AppHandle) {
             if let Err(e) = check_reminders(&app) {
                 eprintln!("recordatorios: {e}");
             }
-            tokio::time::sleep(Duration::from_secs(1800)).await;
+            tokio::time::sleep(Duration::from_secs(300)).await;
         }
     });
 }
@@ -895,6 +899,19 @@ fn check_reminders(app: &AppHandle) -> R<()> {
     }
     if alerts.len() > 5 {
         let _ = app.notification().builder().title("MisterCommissions").body(format!("Y {} entregas más requieren atención.", alerts.len() - 5)).show();
+    }
+    // Recordatorios programados (por el usuario o el agente) que ya vencieron.
+    let due: Vec<(i64, String)> = {
+        let c = st.conn()?;
+        let mut q = c.prepare("SELECT id, title FROM reminders WHERE deleted_at IS NULL AND done = 0 AND notified = 0 AND due_at <= ?")?;
+        let v: Vec<(i64, String)> = q.query_map([schema::now()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+        for (id, _) in &v {
+            c.execute("UPDATE reminders SET notified = 1 WHERE id = ?", [id])?;
+        }
+        v
+    };
+    for (_, t) in due.iter().take(5) {
+        let _ = app.notification().builder().title("Recordatorio").body(t).show();
     }
     Ok(())
 }

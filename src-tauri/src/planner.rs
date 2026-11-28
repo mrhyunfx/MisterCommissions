@@ -229,12 +229,23 @@ pub fn occurrences(e: &Event, from: NaiveDate, to: NaiveDate) -> Vec<(NaiveDateT
 }
 
 pub fn capacity(conn: &Connection, today: NaiveDate) -> R<Capacity> {
-    let wh = crate::settings::get(conn, "work_hours").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+    // Capacidad del equipo completo (suma de integrantes); sin integrantes, el horario de los ajustes.
+    let members = crate::production::load_members(conn)?;
     let mut weekday = [0.0; 7];
-    for (i, h) in wh.iter().take(7).enumerate() {
-        weekday[i] = h.as_f64().unwrap_or(0.0);
-    }
-    let max_week = crate::settings::get(conn, "max_week_hours").and_then(|v| v.as_f64()).unwrap_or(40.0);
+    let max_week = if members.is_empty() {
+        let wh = crate::settings::get(conn, "work_hours").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        for (i, h) in wh.iter().take(7).enumerate() {
+            weekday[i] = h.as_f64().unwrap_or(0.0);
+        }
+        crate::settings::get(conn, "max_week_hours").and_then(|v| v.as_f64()).unwrap_or(40.0)
+    } else {
+        for m in &members {
+            for (i, h) in m.weekday.iter().enumerate() {
+                weekday[i] += h;
+            }
+        }
+        members.iter().map(|m| m.max_week).sum()
+    };
     let mut blocked = HashMap::new();
     let to = today + Duration::days(HORIZON);
     for e in load_events(conn)?.iter().filter(|e| BLOCKING.contains(&e.kind.as_str())) {

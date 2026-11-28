@@ -20,10 +20,15 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("update_auto_download", "false"),
     ("commissions_view", "\"table\""),
     ("quote_footer", "\"\""),
+    ("autonomy", "\"automatic\""),
+    ("buffer_pct", "20"),
+    ("agent_daily_summary", "true"),
+    ("discord_enabled", "false"),
+    ("discord_channels", "[]"),
 ];
 
 /// Claves que solo escribe la app (no la interfaz).
-const INTERNAL: &[&str] = &["notified"];
+const INTERNAL: &[&str] = &["notified", "discord_cursor", "brief_cache"];
 
 fn validate(key: &str, v: &Value) -> R<()> {
     let ok = match key {
@@ -40,6 +45,12 @@ fn validate(key: &str, v: &Value) -> R<()> {
         "ai_limit_usd" => v.as_str().is_some_and(|s| crate::money::parse_dec(s).is_ok_and(|d| !d.is_sign_negative())),
         "notify" | "update_auto_check" | "update_auto_download" => v.is_boolean(),
         "last_update_check" => v.as_str().is_some_and(|s| s.len() <= 40),
+        "autonomy" => v.as_str().is_some_and(|s| ["automatic", "assisted", "supervised"].contains(&s)),
+        "buffer_pct" => v.as_f64().is_some_and(|h| (0.0..=200.0).contains(&h)),
+        "agent_daily_summary" | "discord_enabled" => v.is_boolean(),
+        "discord_channels" => v.as_array().is_some_and(|a| {
+            a.len() <= 20 && a.iter().all(|x| x.as_str().is_some_and(|s| (15..=22).contains(&s.len()) && s.chars().all(|c| c.is_ascii_digit())))
+        }),
         "commissions_view" => v.as_str().is_some_and(|s| ["table", "cards", "kanban"].contains(&s)),
         _ => return err(format!("Ajuste desconocido: {key}")),
     };

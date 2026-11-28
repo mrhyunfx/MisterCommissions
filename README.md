@@ -15,6 +15,30 @@ con firma Ed25519 antes de instalarse.
 
 ## Qué incluye
 
+### Agente administrador (IA primero)
+
+- **Inbox**: pega conversaciones de Discord, solicitudes de VGen, correos, briefs, notas, archivos de texto o capturas.
+  El agente (GLM 5.3 Flash vía OpenRouter, con tool calling) reconoce al cliente sin duplicarlo, actualiza la comisión
+  existente o crea una nueva, la clasifica, genera tareas, las reparte entre el equipo y agenda el trabajo; lo que falte
+  queda en «información pendiente».
+- **Instrucciones en lenguaje natural** desde la barra superior: «Ya terminé de animar el cabello de Clematis», «Mi
+  compañero se encargará de la cinemática», «Esta semana solo puedo una hora al día», «¿Cuánto me falta por cobrar?».
+- **28 herramientas en Rust** (`src-tauri/src/tools.rs`) con JSON Schema validado; el modelo nunca ejecuta SQL ni toca
+  archivos. Ciclo con límites de pasos, idempotencia, protección contra duplicados, verificación final con el
+  planificador determinista e historial de acciones con **deshacer**.
+- **Autonomía**: automático (por defecto), supervisado (plan agrupado) o asistido (cada acción). Siempre esperan tu
+  aprobación: cancelar, cambiar precios acordados o fechas prometidas. El agente no puede borrar datos, confirmar pagos
+  ni enviar mensajes; los pagos que declara un cliente quedan «sin verificar».
+- **Planificador de producción determinista** por integrante: fecha de entrega, prioridad, dependencias, habilidades,
+  disponibilidad y margen para render/revisiones/imprevistos. «¿Llegamos?» lo responde el motor, no el modelo.
+- **Aprendizaje local**: estimaciones a partir del historial real (horas por categoría y por minuto de video, renders,
+  revisiones, desvíos); sin historial se marcan como provisionales.
+- **Dashboard**: qué hacer hoy por integrante, siguiente acción, resumen de producción, entregas, problemas y finanzas;
+  resumen diario y semanal (datos de Rust, redacción de GLM solo cuando cambian).
+- **Discord**: bot oficial limitado a canales elegidos; los mensajes nuevos llegan solos al Inbox.
+
+### Gestión
+
 - **Dashboard**: comisiones activas/pendientes/finalizadas, entregas próximas y atrasadas, clientes activos, ingresos
   diarios/semanales/mensuales/anuales (bruto y neto), pendiente de cobrar, horas trabajadas, carga de trabajo y próximo
   espacio disponible. Moneda de visualización USD o MXN.
@@ -76,6 +100,12 @@ src-tauri/src/
   timer.rs     control de tiempo
   quotes.rs    cotizaciones
   ai.rs        OpenRouter, CommissionExtractionV1, caché, presupuesto
+  agent.rs     ciclo del agente: contexto, herramientas, aprobaciones, deshacer, verificación
+  tools.rs     herramientas del agente (JSON Schema validado en Rust)
+  production.rs planificador determinista por integrante
+  stats.rs     estimaciones a partir del historial
+  brief.rs     datos del resumen diario y semanal
+  discord.rs   conector de bot de Discord
   secrets.rs   almacén de credenciales del sistema
   commands.rs  comandos Tauri
 src-tauri/migrations/      SQL versionado

@@ -18,15 +18,22 @@
   let tpl: Row[] = $state([]);
   let releases: Row[] = $state([]);
   let relError = $state("");
-  // svelte-ignore state_referenced_locally
-  let hoursDraft = $state<number[]>([...(app.settings.work_hours ?? [4, 4, 4, 4, 4, 0, 0])]);
-  // svelte-ignore state_referenced_locally
-  let team = $state<string[]>([...(app.settings.team ?? [])]);
+  let members: Row[] = $state([]);
+  let avail: Row[] = $state([]);
+  let availModal = $state(false);
+  let discord: any = $state(null);
+  let dtoken = $state("");
+  let channels = $state<string[]>([]);
 
   $effect(() => {
     app.version;
     if (tab === "data") api.call("backup_list").then((b) => (backups = b));
     if (tab === "ai") api.call("ai_status").then((s) => (ai = s));
+    if (tab === "schedule") {
+      api.list("members", { limit: 50 }).then((p) => (members = p.rows.map((m) => ({ ...m, weekday_hours: [...(m.weekday_hours ?? [0, 0, 0, 0, 0, 0, 0])] }))));
+      api.list("availability", { limit: 100 }).then((p) => (avail = p.rows));
+    }
+    if (tab === "integrations") api.call<any>("discord_status").then((d) => { discord = d; channels = [...d.channels]; });
     if (tab === "updates" && !releases.length && !relError) api.call("releases_history").then((r) => (releases = r)).catch((e) => (relError = String(e)));
   });
 
@@ -41,6 +48,25 @@
       await run(api.call("ai_clear_key"), "API key eliminada");
       bump();
     }
+  }
+  async function saveMember(m: Row) {
+    const weekday_hours = m.weekday_hours.map((h: any) => Math.max(0, Math.min(24, Number(h) || 0)));
+    await run(api.save("members", { id: m.id, name: m.name, skills: m.skills, color: m.color, max_week_hours: m.max_week_hours || null, weekday_hours }), "Integrante guardado");
+    bump();
+  }
+  async function addMember() {
+    await run(api.save("members", { name: "Nuevo integrante", weekday_hours: [4, 4, 4, 4, 4, 0, 0], color: "#2fbf71" }));
+    bump();
+  }
+  async function removeMember(m: Row) {
+    if (await ask(`¿Quitar a «${m.name}»? Sus tareas quedarán sin asignar.`, { title: "Quitar integrante", kind: "warning" })) {
+      await run(api.del("members", m.id));
+      bump();
+    }
+  }
+  async function pollDiscord() {
+    const r: any = await run(api.call("discord_poll"));
+    if (r) toast(r.errors.length ? r.errors.join(" · ") : `${r.added} conversación(es) nueva(s)`, r.errors.length ? "error" : "ok");
   }
   async function checkModel() {
     check = await run(api.call("ai_check"));
@@ -82,7 +108,7 @@
     }
   }
   const DAYS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
-  const SECTIONS: [string, string, string][] = [["general", "General", "settings"], ["schedule", "Horario y equipo", "clock"], ["categories", "Categorías", "layers"], ["ai", "Inteligencia artificial", "sparkles"], ["data", "Datos y copias", "archive"], ["updates", "Actualizaciones", "refresh"]];
+  const SECTIONS: [string, string, string][] = [["general", "General", "settings"], ["schedule", "Equipo y horarios", "users"], ["categories", "Categorías", "layers"], ["ai", "Inteligencia artificial", "sparkles"], ["integrations", "Integraciones", "link"], ["data", "Datos y copias", "archive"], ["updates", "Actualizaciones", "refresh"]];
   const EXPORTS = ["commissions", "clients", "payments", "refunds", "expenses", "time_entries", "quotes", "services", "calendar_events", "categories", "exchange_rates", "activity"];
 </script>
 
@@ -109,17 +135,29 @@
         <div class="small muted">Atajos: <span class="kbd">Ctrl K</span> paleta de comandos · <span class="kbd">Ctrl N</span> nueva comisión · <span class="kbd">Ctrl B</span> barra lateral · <span class="kbd">Alt 1–0</span> secciones · <span class="kbd">Esc</span> cerrar panel</div>
       </div>
     {:else if tab === "schedule"}
-      <div class="card col">
-        <h3 style="margin: 0">Horas de trabajo por día</h3>
-        <div class="days">{#each DAYS as d, i}<label class="field"><span>{d}</span><input class="input num" inputmode="decimal" bind:value={hoursDraft[i]} /></label>{/each}</div>
-        <label class="field" style="max-width: 260px"><span>Capacidad máxima por semana (h)</span><input class="input num" value={app.settings.max_week_hours} onchange={(e) => set("max_week_hours", Number(e.currentTarget.value))} /></label>
-        <div class="row"><button class="btn primary" onclick={() => set("work_hours", hoursDraft.map((h) => Math.max(0, Math.min(24, Number(h) || 0))), "Horario guardado")}>Guardar horario</button>
-          <span class="small muted">Un día con 0 h es día de descanso. Los bloqueos de universidad o compromisos personales se añaden en el Calendario.</span></div>
-        <div class="sep"></div>
-        <h3 style="margin: 0">Integrantes del equipo</h3>
-        <p class="small muted" style="margin: 0">Para repartir tiempo y ganancias. Tú apareces como «{app.settings.owner_name || "Yo"}».</p>
-        <ListInput bind:value={team} placeholder="Nombre y Enter" />
-        <div><button class="btn" onclick={() => set("team", team, "Equipo guardado")}>Guardar equipo</button></div>
+      <p class="small muted" style="margin: 0 0 10px">El planificador reparte las tareas según las habilidades y horas de cada integrante, sin sobrecargar a nadie. Un día con 0 h es descanso; los bloqueos (universidad, compromisos) se añaden en el Calendario.</p>
+      {#each members as m (m.id)}
+        <div class="card col" style="margin-bottom: 10px">
+          <div class="row"><input type="color" class="sw" bind:value={m.color} /><input class="input" style="max-width: 260px" bind:value={m.name} />{#if m.is_owner}<span class="chip blue">Titular</span>{/if}<span class="grow"></span>
+            {#if !m.is_owner}<button class="icon-btn danger" title="Quitar integrante" onclick={() => removeMember(m)}><Icon name="trash" size={14} /></button>{/if}</div>
+          <label class="field"><span>Habilidades y especialidades</span><ListInput bind:value={m.skills} placeholder="animación 2D, 3D, Minecraft, render, edición… y Enter" /></label>
+          <div class="days">{#each DAYS as d, i}<label class="field"><span>{d}</span><input class="input num" inputmode="decimal" bind:value={m.weekday_hours[i]} /></label>{/each}</div>
+          <div class="row"><label class="field" style="max-width: 200px"><span>Máximo por semana (h)</span><input class="input num" bind:value={m.max_week_hours} placeholder="suma de los días" /></label><span class="grow"></span>
+            <button class="btn primary" onclick={() => saveMember(m)}>Guardar</button></div>
+        </div>
+      {/each}
+      <button class="btn" onclick={addMember}><Icon name="plus" size={14} />Añadir integrante</button>
+      <div class="card col" style="margin-top: 14px">
+        <div class="row between"><h3 style="margin: 0">Disponibilidad temporal</h3><button class="btn sm" onclick={() => (availModal = true)}><Icon name="plus" size={13} />Añadir</button></div>
+        <p class="tiny muted" style="margin: 0">Límites puntuales («esta semana solo una hora al día»). El agente también los crea cuando se lo pides.</p>
+        {#each avail as a (a.id)}
+          <div class="kv"><span class="small">{members.find((m) => m.id === a.member_id)?.name ?? "Todo el equipo"} · {a.start_date} → {a.end_date} · <b>{a.hours_per_day} h/día</b>{a.note ? ` · ${a.note}` : ""}</span>
+            <button class="icon-btn danger" title="Quitar" onclick={async () => { await run(api.del("availability", a.id)); bump(); }}><Icon name="trash" size={13} /></button></div>
+        {:else}<p class="small muted">Sin límites temporales.</p>{/each}
+      </div>
+      <div class="card col" style="margin-top: 14px">
+        <h3 style="margin: 0">Margen de planificación</h3>
+        <label class="field" style="max-width: 360px"><span>Tiempo extra reservado para render, revisiones e imprevistos (%)</span><input class="input num" value={app.settings.buffer_pct} onchange={(e) => set("buffer_pct", Number(e.currentTarget.value))} /></label>
       </div>
     {:else if tab === "categories"}
       <div class="row between" style="margin-bottom: 10px"><span class="small muted">Precio base, duración estimada, color, icono, complementos y plantilla de producción por categoría.</span>
@@ -148,12 +186,38 @@
         <div class="row"><button class="btn" onclick={checkModel}><Icon name="check" size={14} />Validar compatibilidad del modelo</button></div>
         {#if check}
           <div class="alert {check.issues.length ? '' : 'green'} small col" style="gap: 2px; align-items: flex-start">
-            <span><b>{check.model.id}</b> · structured outputs: {check.model.structured_outputs ? "sí" : "no"} · imágenes: {check.model.images ? "sí" : "no"}{check.model.context_length ? ` · contexto ${check.model.context_length.toLocaleString("es-MX")} tokens` : ""}</span>
+            <span><b>{check.model.id}</b> · structured outputs: {check.model.structured_outputs ? "sí" : "no"} · herramientas: {check.model.tools ? "sí" : "no"} · imágenes: {check.model.images ? "sí" : "no"}{check.model.context_length ? ` · contexto ${check.model.context_length.toLocaleString("es-MX")} tokens` : ""}</span>
             <span>Precio: ${(parseFloat(check.model.prompt_price) * 1e6).toFixed(3)} / M tokens de entrada · ${(parseFloat(check.model.completion_price) * 1e6).toFixed(3)} / M de salida</span>
             {#each check.issues as i}<span>{i}</span>{/each}
           </div>
         {/if}
+        <div class="sep"></div>
+        <h3 style="margin: 0">Agente administrador</h3>
+        <div class="grid g2">
+          <label class="field"><span>Nivel de autonomía</span><select class="select" value={app.settings.autonomy} onchange={(e) => set("autonomy", e.currentTarget.value)}>
+            <option value="automatic">Automático (recomendado)</option><option value="supervised">Supervisado: aprueba el plan de una vez</option><option value="assisted">Asistido: confirma cada acción</option></select></label>
+          <label class="check" style="align-self: end"><input type="checkbox" class="toggle" checked={app.settings.agent_daily_summary} onchange={(e) => set("agent_daily_summary", e.currentTarget.checked)} />Resumen diario redactado al abrir (solo si cambian los datos)</label>
+        </div>
+        <p class="tiny muted" style="margin: 0">Incluso en automático, cancelar comisiones, cambiar precios acordados o fechas prometidas espera tu aprobación. El agente no puede borrar datos, confirmar pagos, enviar mensajes, ejecutar SQL ni acceder a archivos.</p>
         <p class="tiny muted">Las solicitudes usan JSON Schema estricto (CommissionExtractionV1) con <span class="mono">provider.require_parameters</span>, respuestas limitadas, caché local de resultados idénticos y sin peticiones en segundo plano.</p>
+      </div>
+    {:else if tab === "integrations"}
+      <div class="card col">
+        <h3 style="margin: 0">Discord (bot oficial)</h3>
+        <p class="small muted" style="margin: 0">Los mensajes de los canales elegidos llegan solos al Inbox y el agente los organiza. Usa un bot creado en el <button class="lnk" onclick={() => run(api.call("open_url", { url: "https://discord.com/developers/applications" }))}>Discord Developer Portal</button> con el intent <b>Message Content</b> activado, invitado a tu servidor con permiso para leer el historial. Nunca uses tu token personal.</p>
+        {#if discord}
+          {#if discord.has_token}<div class="row"><span class="chip green"><Icon name="shield" size={12} />Token del bot guardado</span><button class="btn sm danger" onclick={async () => { await run(api.call("discord_clear_token"), "Token eliminado"); bump(); }}>Eliminar</button></div>{/if}
+          <div class="row"><input class="input" type="password" autocomplete="off" placeholder="Token del bot" bind:value={dtoken} /><button class="btn primary" disabled={!dtoken.trim()} onclick={async () => { if ((await run(api.call("discord_set_token", { token: dtoken }), "Token guardado en el almacén seguro")) !== undefined) { dtoken = ""; bump(); } }}>Guardar</button></div>
+          <label class="field"><span>IDs de los canales a leer (clic derecho en el canal › Copiar ID)</span><ListInput bind:value={channels} placeholder="123456789012345678 y Enter" /></label>
+          <div class="row wrap"><button class="btn" onclick={() => set("discord_channels", channels, "Canales guardados")}>Guardar canales</button>
+            <label class="check"><input type="checkbox" class="toggle" checked={discord.enabled} onchange={(e) => set("discord_enabled", e.currentTarget.checked)} />Revisar cada 3 minutos mientras la app está abierta</label>
+            <button class="btn" disabled={!discord.has_token} onclick={pollDiscord}><Icon name="refresh" size={13} />Revisar ahora</button></div>
+          <p class="tiny muted" style="margin: 0">La primera revisión solo marca el punto de partida (no importa el historial antiguo). Leer Discord no gasta tokens; la IA solo se usa cuando llegan mensajes nuevos.</p>
+        {/if}
+      </div>
+      <div class="card col" style="margin-top: 12px">
+        <h3 style="margin: 0">VGen, Gmail y Google Calendar</h3>
+        <p class="small muted" style="margin: 0">VGen no ofrece una API pública autorizada, y Gmail/Google Calendar requieren una app OAuth propia en Google Cloud. Mientras tanto, pega solicitudes y correos en el Inbox (o importa archivos .eml/.txt) y exporta tu calendario en ICS desde Calendario.</p>
       </div>
     {:else if tab === "data"}
       <div class="card col">
@@ -231,7 +295,12 @@
   {/if}
 </Modal>
 
+<Modal bind:open={availModal} title="Disponibilidad temporal">
+  <EntityForm name="availability" oncancel={() => (availModal = false)} onsaved={() => { availModal = false; bump(); }} />
+</Modal>
+
 <style>
+  .sw { width: 30px; height: 30px; padding: 0; border: 1px solid var(--line-strong); border-radius: 8px; background: none; cursor: pointer; flex: none; }
   .set { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; }
   .snav { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; }
   .snav button { display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); cursor: pointer; text-align: left; }

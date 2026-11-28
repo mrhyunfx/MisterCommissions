@@ -291,6 +291,7 @@ pub struct ModelInfo {
     pub id: String,
     pub structured_outputs: bool,
     pub response_format: bool,
+    pub tools: bool,
     pub images: bool,
     pub prompt_price: Decimal,
     pub completion_price: Decimal,
@@ -313,7 +314,7 @@ pub struct Client {
     pub backoff_ms: u64,
 }
 
-fn dec_json(v: &Value) -> Option<Decimal> {
+pub fn dec_json(v: &Value) -> Option<Decimal> {
     match v {
         Value::Number(n) => {
             let s = n.to_string();
@@ -359,8 +360,12 @@ impl Client {
         Ok(Client { base: base.trim_end_matches('/').to_string(), key: key.to_string(), http, attempts: 3, backoff_ms: 1200 })
     }
 
-    /// POST /chat/completions con reintentos limitados para errores transitorios (red, 429, 5xx).
     pub async fn chat(&self, body: &Value) -> R<ChatOut> {
+        parse_chat(&self.post(body).await?.to_string())
+    }
+
+    /// POST /chat/completions con reintentos limitados para errores transitorios (red, 429, 5xx). Devuelve el JSON completo.
+    pub async fn post(&self, body: &Value) -> R<Value> {
         let mut last = String::new();
         for attempt in 0..self.attempts {
             if attempt > 0 {
@@ -386,7 +391,7 @@ impl Client {
             let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let apierr = api_error(&v);
             if status.is_success() && apierr.is_none() {
-                return parse_chat(&text);
+                return if v.is_object() { Ok(v) } else { err("OpenRouter devolvió una respuesta que no es JSON.") };
             }
             let code = apierr.as_ref().map(|e| e.0).filter(|c| *c > 0).unwrap_or(status.as_u16() as i64);
             let msg = apierr.map(|e| e.1).unwrap_or_else(|| format!("HTTP {status}"));
@@ -423,6 +428,7 @@ pub fn parse_model(v: &Value, model: &str) -> R<ModelInfo> {
     Ok(ModelInfo {
         id: model.to_string(),
         structured_outputs: has("structured_outputs"),
+        tools: has("tools") && has("tool_choice"),
         response_format: has("response_format"),
         images: m["architecture"]["input_modalities"].as_array().is_some_and(|a| a.iter().any(|x| x == "image")),
         prompt_price: dec_json(&m["pricing"]["prompt"]).unwrap_or_default(),

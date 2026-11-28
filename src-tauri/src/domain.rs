@@ -59,7 +59,7 @@ pub fn before_save(conn: &Connection, e: &Entity, old: Option<&Value>, f: &mut F
                     f.insert("requested_at", Sql::Text(schema::today().format("%Y-%m-%d").to_string()));
                 }
             }
-            for k in ["currency", "status", "priority"] {
+            for k in ["currency", "status", "priority", "materials", "awaiting_client"] {
                 if matches!(f.get(k), Some(Sql::Null)) {
                     f.remove(k);
                 }
@@ -153,7 +153,52 @@ pub fn before_save(conn: &Connection, e: &Entity, old: Option<&Value>, f: &mut F
                 f.insert("addons", Sql::Text(crate::quotes::validate_addons(&v)?.to_string()));
             }
         }
+        "members" => {
+            if let Some(Sql::Text(s)) = f.get("weekday_hours") {
+                let v: Value = serde_json::from_str(s)?;
+                let ok = v.as_array().is_some_and(|a| a.len() == 7 && a.iter().all(|h| h.as_f64().is_some_and(|h| (0.0..=24.0).contains(&h))));
+                if !ok {
+                    return err("Las horas por día deben ser 7 valores entre 0 y 24 (lunes a domingo).");
+                }
+            }
+            if matches!(f.get("is_owner"), Some(Sql::Null)) {
+                f.remove("is_owner");
+            }
+        }
+        "availability" => {
+            if let (Some(s), Some(e)) = (text(f, old, "start_date"), text(f, old, "end_date")) {
+                if e < s {
+                    return err("La fecha final de la disponibilidad no puede ser anterior a la inicial.");
+                }
+            }
+            if dec(f, old, "hours_per_day") > Decimal::from(24) {
+                return err("No puede haber más de 24 horas por día.");
+            }
+        }
+        "reminders" => {
+            for k in ["done", "notified"] {
+                if matches!(f.get(k), Some(Sql::Null)) {
+                    f.remove(k);
+                }
+            }
+        }
+        "inbox" => {
+            if let Some(Sql::Text(c)) = f.get("content") {
+                let h = crate::ai::hash(&[c.trim()]);
+                f.insert("content_hash", Sql::Text(h));
+            }
+            for k in ["status", "source"] {
+                if matches!(f.get(k), Some(Sql::Null)) {
+                    f.remove(k);
+                }
+            }
+        }
         "tasks" => {
+            if let (Some(Sql::Integer(dep)), Some(o)) = (f.get("depends_on"), old) {
+                if Some(*dep) == o["id"].as_i64() {
+                    return err("Una tarea no puede depender de sí misma.");
+                }
+            }
             if matches!(f.get("weight"), Some(Sql::Null)) {
                 f.insert("weight", Sql::Text("1".into()));
             }
@@ -575,6 +620,34 @@ pub fn seed(conn: &Connection) -> R<()> {
     }
     for (k, v) in crate::settings::DEFAULTS {
         conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", params![k, v])?;
+    }
+    seed_members(conn)
+}
+
+/// Equipo inicial a partir de los ajustes previos (v1): titular + integrantes; somos un equipo de dos por defecto.
+fn seed_members(conn: &Connection) -> R<()> {
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM members", [], |r| r.get(0))?;
+    if n > 0 {
+        return Ok(());
+    }
+    let s = |k: &str| crate::settings::get(conn, k);
+    let owner = s("owner_name").and_then(|v| v.as_str().map(String::from)).filter(|x| !x.trim().is_empty()).unwrap_or_else(|| "Yo".into());
+    let hours = s("work_hours").filter(|v| v.as_array().is_some_and(|a| a.len() == 7)).unwrap_or(json!([4, 4, 4, 4, 4, 0, 0]));
+    let max = s("max_week_hours").and_then(|v| v.as_f64()).map(|h| h.to_string());
+    let mut team: Vec<String> = s("team").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    if team.is_empty() {
+        team.push("Compañero".into());
+    }
+    let now = schema::now();
+    conn.execute(
+        "INSERT INTO members (name, weekday_hours, max_week_hours, color, is_owner, created_at, updated_at) VALUES (?, ?, ?, '#2f6bff', 1, ?, ?)",
+        params![owner, hours.to_string(), max, now, now],
+    )?;
+    for (i, t) in team.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO members (name, weekday_hours, max_week_hours, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            params![t, hours.to_string(), max, ["#ff7a1a", "#2fbf71", "#9b7bff"][i % 3], now, now],
+        )?;
     }
     Ok(())
 }

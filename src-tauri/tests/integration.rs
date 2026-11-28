@@ -293,8 +293,15 @@ fn planner_reads_schedule_and_blocks() {
     let cap = planner::capacity(&c, today).unwrap();
     assert_eq!(cap.day(schema::parse_date("2026-12-01").unwrap()), 0.0);
     let plan = planner::schedule(&planner::load_jobs(&c).unwrap(), &cap, today);
-    assert_eq!(plan.jobs[0].projected_finish, schema::parse_date("2026-12-02"));
+    // Capacidad del equipo de dos (4 h + 4 h): 8 h el lunes.
+    assert_eq!(cap.day(today), 8.0);
+    assert_eq!(plan.jobs[0].projected_finish, schema::parse_date("2026-11-30"));
     assert!(!plan.jobs[0].late);
+    // Planificador por integrante: una persona (4 h/día), martes bloqueado y 20% de margen → 9.6 h, termina el jueves: no llega.
+    let (p, _) = mister_commissions_lib::production::plan(&c, today).unwrap();
+    assert_eq!(p.commissions[0].remaining_hours, 9.6, "incluye el 20% de margen");
+    assert_eq!(p.commissions[0].projected_finish, schema::parse_date("2026-12-03"));
+    assert!(p.commissions[0].late);
     let ics = planner::ics(&c).unwrap();
     assert!(ics.contains("BEGIN:VCALENDAR") && ics.contains("SUMMARY:Entrega: Lyric") && ics.contains("DTSTART;VALUE=DATE:20261202"));
 }
@@ -417,6 +424,7 @@ fn ai_cache_and_monthly_budget() {
         id: "m".into(),
         structured_outputs: true,
         response_format: true,
+        tools: true,
         images: false,
         prompt_price: d("0.00000015"),
         completion_price: d("0.0000005"),
@@ -436,4 +444,48 @@ fn ai_cache_and_monthly_budget() {
     let est = ai::estimate_cost(3000, 2500, &info);
     assert!(ai::check_budget(&c, d("2.00"), est).is_ok());
     assert!(ai::check_budget(&c, d("1.50"), est).unwrap_err().0.contains("Límite mensual"));
+}
+
+fn tool_call(id: &str, name: &str, args: Value) -> String {
+    json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [{"id": id, "type": "function", "function": {"name": name, "arguments": args.to_string()}}]}, "finish_reason": "tool_calls"}],
+        "usage": {"prompt_tokens": 1200, "completion_tokens": 60, "cost": 0.0002}}).to_string()
+}
+
+#[tokio::test]
+async fn agent_loop_runs_tools_and_summarizes() {
+    use mister_commissions_lib::{agent, commands::AppState};
+    let c = setup();
+    let st = AppState {
+        db: std::sync::Mutex::new(Some(c)),
+        dir: std::env::temp_dir(),
+        init_error: std::sync::Mutex::new(None),
+        model: std::sync::Mutex::new(None),
+        agent_busy: Default::default(),
+        inbox_busy: Default::default(),
+    };
+    let (base, hits) = mock(vec![
+        (200, tool_call("c1", "find_client", json!({"query": "Kai"}))),
+        (200, tool_call("c2", "create_client", json!({"name": "Kai", "discord": "@kai"}))),
+        (200, tool_call("c3", "create_commission", json!({"title": "Lyric video Nova", "client_id": 1, "price": "80", "currency": "USD", "due_date": "2026-12-20", "video_seconds": 180}))),
+        (200, tool_call("c4", "create_commission", json!({"title": "x", "hacker": true}))),
+        (200, chat_ok("- Registré a Kai y su lyric video (80 USD, entrega 20 dic).")),
+    ])
+    .await;
+    let client = fast(&base);
+    let r = agent::run(&st, &client, agent::RunInput { text: "Kai quiere un lyric video de 3 min para el 20 de diciembre por 80 USD".into(), image: None, source: "chat".into(), inbox_id: None }).await.unwrap();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 5);
+    assert_eq!(r["run"]["status"], "done");
+    assert!(r["run"]["summary"].as_str().unwrap().contains("Kai"));
+    assert_eq!(r["run"]["prompt_tokens"], 4 * 1200 + 900);
+    let g = st.conn().unwrap();
+    let (n, title, owner): (i64, String, i64) = g.query_row("SELECT COUNT(*), MAX(title), MAX(client_id) FROM commissions", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!((n, title.as_str(), owner), (1, "Lyric video Nova", 1));
+    assert_eq!(r["check"]["executed"], 3, "la llamada inválida no se ejecuta");
+    // El consumo queda registrado para el límite mensual.
+    let spent = mister_commissions_lib::ai::month_spent(&g).unwrap();
+    assert_eq!(spent.1, 5);
+    drop(g);
+    // Una segunda ejecución mientras otra corre se rechaza.
+    st.agent_busy.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(agent::run(&st, &client, agent::RunInput { text: "x".into(), image: None, source: "chat".into(), inbox_id: None }).await.is_err());
 }
