@@ -15,7 +15,6 @@ pub mod paypal;
 pub mod planner;
 pub mod production;
 pub mod quotes;
-pub mod relaunch;
 pub mod schema;
 pub mod secrets;
 pub mod settings;
@@ -118,7 +117,6 @@ pub fn run() {
             ai_import_commit,
             ai_assist,
             releases_history,
-            prepare_update_relaunch,
             agent_chat,
             agent_status,
             agent_run,

@@ -831,12 +831,6 @@ pub async fn releases_history() -> R<Value> {
     Ok(json!(list))
 }
 
-/// Deja listo el ayudante que reabre la app cuando el instalador termine (Windows).
-#[tauri::command]
-pub fn prepare_update_relaunch() -> R<()> {
-    crate::relaunch::prepare().map_err(AppError)
-}
-
 // ---------- Recordatorios ----------
 
 /// Revisa entregas próximas y atrasadas cada 30 minutos; notifica una vez por comisión y día.
