@@ -10,6 +10,7 @@ pub mod money;
 pub mod paypal;
 pub mod planner;
 pub mod quotes;
+pub mod relaunch;
 pub mod schema;
 pub mod secrets;
 pub mod settings;
@@ -101,6 +102,7 @@ pub fn run() {
             ai_import_commit,
             ai_assist,
             releases_history,
+            prepare_update_relaunch,
         ])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar MisterCommissions");

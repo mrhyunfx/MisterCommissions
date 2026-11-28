@@ -177,12 +177,12 @@
         <div class="grid g3">
           <div class="kpi"><span class="label">Versión instalada</span><span class="value">{app.info?.version}</span></div>
           <div class="kpi"><span class="label">Última versión disponible</span><span class="value">{upd.available?.version ?? (upd.upToDate ? app.info?.version : "—")}</span></div>
-          <div class="kpi"><span class="label">Última comprobación</span><span class="value" style="font-size: 15px">{upd.lastCheck ? dateTime(upd.lastCheck.slice(0, 19)) : "nunca"}</span></div>
+          <div class="kpi"><span class="label">Última comprobación</span><span class="value" style="font-size: 15px">{upd.lastCheck ? dateTime(upd.lastCheck) : "nunca"}</span></div>
         </div>
         {#if upd.error}<div class="alert red small">{upd.error}</div>{/if}
         {#if upd.upToDate && !upd.available}<div class="alert green small">Tienes la versión más reciente.</div>{/if}
         {#if upd.available}
-          <div class="alert blue small col" style="align-items: flex-start; gap: 4px"><b>MisterCommissions {upd.available.version}{upd.available.date ? ` · ${date(upd.available.date.slice(0, 10))}` : ""}</b>{#if upd.available.notes}<span class="pre">{upd.available.notes}</span>{/if}</div>
+          <div class="alert blue small col" style="align-items: flex-start; gap: 4px"><b>MisterCommissions {upd.available.version}{upd.available.date ? ` · ${date(upd.available.date.slice(0, 10))}` : ""}</b>{#if upd.available.notes}<span class="pre">{upd.available.notes.replace(/^#+ .*$/gm, "").trim()}</span>{/if}</div>
         {/if}
         {#if upd.downloading || upd.downloaded}
           <div class="col" style="gap: 4px"><div class="progress"><i style="width: {upd.downloaded ? 100 : upd.total ? (upd.received / upd.total) * 100 : 5}%"></i></div>
@@ -201,7 +201,7 @@
         <h3 style="margin: 0">Historial de cambios</h3>
         {#if relError}<p class="small muted">{relError}</p>{/if}
         {#each releases as r}
-          <div class="rel"><b>{r.version}</b> <span class="tiny muted">{r.date ? date(r.date.slice(0, 10)) : ""}</span>{#if r.notes}<div class="pre small">{r.notes}</div>{/if}</div>
+          <div class="rel"><b>{r.version}</b> <span class="tiny muted">{r.date ? date(r.date.slice(0, 10)) : ""}</span>{#if r.notes}<div class="pre small">{r.notes.replace(/^#+ .*$/gm, "").trim()}</div>{/if}</div>
         {:else}{#if !relError}<p class="small muted">Cargando…</p>{/if}{/each}
       </div>
     {/if}

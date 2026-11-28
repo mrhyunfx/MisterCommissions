@@ -102,6 +102,7 @@ jobs:
         with:
           releaseId: ${{ needs.create-release.outputs.id }}
           tagName: ${{ needs.version.outputs.tag }}
+          releaseBody: ${{ needs.version.outputs.notes }}
           args: ${{ matrix.args }}
           includeUpdaterJson: true
           updaterJsonPreferNsis: true

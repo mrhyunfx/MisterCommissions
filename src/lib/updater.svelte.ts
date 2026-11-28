@@ -1,8 +1,10 @@
 // Actualizaciones con tauri-plugin-updater: latest.json y firmas desde GitHub Releases (HTTPS + verificación Ed25519).
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import { app, setSetting } from "./state.svelte";
+import { isoDT } from "./fmt";
 
 export const upd = $state({
   checking: false,
@@ -36,7 +38,7 @@ export async function checkUpdates(manual = false) {
   upd.error = "";
   try {
     const u = await check({ timeout: 20000 });
-    upd.lastCheck = new Date().toISOString();
+    upd.lastCheck = isoDT(new Date());
     await setSetting("last_update_check", upd.lastCheck).catch(() => {});
     if (u) {
       pending = u;
@@ -84,6 +86,8 @@ export async function installAndRestart() {
   try {
     if (!upd.downloaded) await download();
     if (!upd.downloaded) return;
+    // En Windows el instalador cierra la app; el ayudante la reabre al terminar.
+    await invoke("prepare_update_relaunch").catch(() => {});
     await pending.install();
     await relaunch();
   } catch (e) {
