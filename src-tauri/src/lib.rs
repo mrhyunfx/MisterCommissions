@@ -32,3 +32,5 @@ mod desktop;
 pub use desktop::run;
 #[cfg(feature = "server")]
 pub mod server;
+#[cfg(feature = "server")]
+pub mod store;

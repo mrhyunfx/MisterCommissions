@@ -3,7 +3,7 @@ name = "mister-commissions"
 version = "1.0.0"
 description = "MisterCommissions — Commission Management Studio"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.85"
 default-run = "mister-commissions"
 
 [lib]
@@ -24,7 +24,7 @@ required-features = ["server"]
 default = ["desktop"]
 # Aplicación de escritorio (Tauri). El servidor para VPS se compila sin ella: --no-default-features --features server
 desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-updater", "dep:tauri-plugin-process", "dep:tauri-plugin-notification", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:keyring"]
-server = ["dep:axum"]
+server = ["dep:axum", "dep:tokio-postgres", "dep:postgres-native-tls", "dep:native-tls", "dep:argon2", "dep:jsonwebtoken", "dep:rand_core"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }
@@ -45,6 +45,12 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 tokio = { version = "1", features = ["time", "macros", "rt", "rt-multi-thread", "net", "io-util", "sync", "signal"] }
 twilight-gateway = { version = "0.16", default-features = false, features = ["rustls-webpki-roots", "rustls-ring", "zlib-stock"] }
 axum = { version = "0.8", optional = true }
+rand_core = { version = "0.6", optional = true, features = ["getrandom"] }
+tokio-postgres = { version = "0.7", optional = true }
+postgres-native-tls = { version = "0.5", optional = true }
+native-tls = { version = "0.2", optional = true }
+argon2 = { version = "0.5", optional = true, features = ["std"] }
+jsonwebtoken = { version = "9", optional = true }
 sha2 = "0.10"
 futures-util = { version = "0.3", default-features = false }
 

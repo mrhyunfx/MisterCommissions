@@ -71,8 +71,9 @@
   <p class="small muted" style="margin: 0">Bot oficial (Gateway en tiempo real) que detecta los tickets, guarda la conversación de forma incremental y deja que el agente cree y actualice clientes, comisiones, tareas y calendario. Nunca responde a los clientes salvo el aviso de IA. Guía paso a paso: <button class="lnk" onclick={() => run(api.call("open_url", { url: "https://github.com/mrhyunfx/MisterCommissions/blob/main/docs/DISCORD.md" }))}>docs/DISCORD.md</button>.</p>
   {#if st?.bot.error}<div class="alert red small"><Icon name="alert" />{st.bot.error}</div>{/if}
   {#if st?.bot.progress}<div class="alert blue small"><Icon name="refresh" />{st.bot.progress}</div>{/if}
-  {#if app.info?.remote}<div class="alert blue small"><Icon name="link" />Conectado al servidor del equipo: el bot corre allí. El token se configura en el servidor (MC_SECRET_DISCORD_BOT_TOKEN).</div>{/if}
+  {#if app.info?.remote}<div class="alert blue small"><Icon name="link" />Conectado al servidor del equipo: el bot corre allí. El token se configura en el servidor (variable DISCORD_BOT_TOKEN).</div>{/if}
 
+  {#if !app.info?.remote}
   <h4>1. Token del bot</h4>
   {#if st?.has_token}<div class="row"><span class="chip green"><Icon name="shield" size={12} />Token guardado en el almacén de credenciales</span>
     <button class="btn sm" disabled={busy} onclick={doCheck}><Icon name="refresh" size={13} />Comprobar conexión</button>
@@ -82,6 +83,7 @@
     <div class="small">Bot <b>{check.user}</b> · {check.guilds.length} servidor(es) · Message Content: {#if check.message_content_intent}<span class="chip green">activo</span>{:else}<span class="chip red">desactivado</span>{/if}
       <button class="btn sm ghost" onclick={() => run(api.call("open_url", { url: check.invite }))}><Icon name="link" size={13} />Invitar al servidor</button></div>
   {/if}
+  {/if}
 
   <h4>2. Servidor y canales</h4>
   <div class="row wrap">
@@ -90,6 +92,7 @@
       {#each check?.guilds ?? [] as g}<option value={g.id}>{g.name}</option>{/each}
       {#if app.settings.discord_guild && !check}<option value={app.settings.discord_guild}>{app.settings.discord_guild}</option>{/if}
     </select>
+    {#if app.info?.remote && !check}<button class="btn" onclick={doCheck}>Leer servidores del bot</button>{/if}
     <button class="btn" disabled={busy || !app.settings.discord_guild || !st?.has_token} onclick={loadLayout}><Icon name="search" size={13} />Detectar categorías y canales</button>
   </div>
   {#if layout}

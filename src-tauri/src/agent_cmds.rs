@@ -135,6 +135,9 @@ pub fn inbox_retry(st: &Arc<AppState>, id: i64) -> R<()> {
 /// Procesa en orden los elementos pendientes, de uno en uno. No hace nada si no hay IA configurada.
 /// Debe llamarse dentro del runtime de tokio (comandos asíncronos o tareas de fondo).
 pub fn spawn_inbox(st: Arc<AppState>) {
+    if st.remote_mode.load(Ordering::SeqCst) {
+        return; // en modo remoto la cola la procesa el servidor
+    }
     tokio::spawn(async move {
         if st.inbox_busy.swap(true, Ordering::SeqCst) {
             return;

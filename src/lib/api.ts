@@ -13,7 +13,10 @@ export interface Query {
 }
 
 /** Comandos nativos del escritorio; todo lo demás va por `call` (base local o servidor del equipo). */
-const NATIVE = new Set(["app_info", "remote_set", "remote_clear", "open_path", "open_url", "open_data_dir"]);
+const NATIVE = new Set([
+  "app_info", "remote_info", "remote_login", "remote_local", "remote_resume", "remote_create_user", "remote_upload_local", "remote_sync",
+  "open_path", "open_url", "open_data_dir",
+]);
 function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return NATIVE.has(cmd) ? invoke<T>(cmd, args) : invoke<T>("call", { cmd, args: args ?? {} });
 }

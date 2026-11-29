@@ -119,34 +119,7 @@ Lo nuevo de cada vuelta se agrupa en un solo mensaje.
 
 **Modo local** (por defecto): el bot funciona mientras la app está abierta en un equipo. Actívalo solo en **un** escritorio para no duplicar el trabajo.
 
-**Modo servidor**: el bot y el agente corren en un VPS con Docker. Atienden los tickets aunque vuestros equipos estén apagados, y ambos escritorios trabajan sobre la **misma base central** (sin conflictos entre dispositivos). SQLite nunca se expone: solo una API con un token por integrante, detrás de HTTPS (Caddy obtiene el certificado solo).
-
-1. En el VPS, con Docker y un dominio que apunte a su IP:
-
-   ```bash
-   git clone https://github.com/mrhyunfx/MisterCommissions && cd MisterCommissions/deploy
-   cp .env.example .env    # rellena MC_DOMAIN, MC_API_TOKENS (openssl rand -hex 24), tokens y TZ
-   docker compose up -d --build
-   ```
-
-2. Para conservar tus datos actuales:
-   - en el escritorio, ve a *Configuración › Datos y copias › Copia ahora*;
-   - sube el `.db` al volumen antes de conectar:
-
-     ```bash
-     docker compose cp mc-backup.db mc:/data/mistercommissions.db && docker compose restart mc
-     ```
-
-3. En cada escritorio, ve a **Configuración › Discord y servidor › Servidor del equipo**, escribe `https://mc.tudominio.com` y el token de ese integrante, y pulsa **Conectar**.
-4. Desactiva la sincronización de Discord en los escritorios. En modo servidor, la configuración de Discord que ves es la del servidor.
-
-Actualizar el servidor:
-
-```bash
-git pull && docker compose up -d --build
-```
-
-Copias de seguridad: el servidor guarda una copia diaria en el volumen (`/data/backups`, 30 copias).
+**Modo servidor remoto**: el bot y el agente corren 24/7 en Northflank (gratis) con PostgreSQL. Ambos escritorios inician sesión con su cuenta y trabajan sobre la misma base central. Los secretos (`DISCORD_BOT_TOKEN`, `OPENROUTER_API_KEY`, `DATABASE_URL`, `JWT_SECRET`) solo están en el servidor. Pasos exactos: [DEPLOY_NORTHFLANK.md](../DEPLOY_NORTHFLANK.md). Alternativa en un VPS propio: `deploy/docker-compose.yml`.
 
 ## Solución de problemas
 

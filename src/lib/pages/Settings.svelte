@@ -197,8 +197,9 @@
         <p class="tiny muted">Las solicitudes usan JSON Schema estricto (CommissionExtractionV1) con <span class="mono">provider.require_parameters</span>, respuestas limitadas, caché local de resultados idénticos y sin peticiones en segundo plano.</p>
       </div>
     {:else if tab === "integrations"}
-      <DiscordSettings />
       <ServerSettings />
+      <div style="height: 12px"></div>
+      <DiscordSettings />
       <div class="card col" style="margin-top: 12px">
         <h3 style="margin: 0">VGen, Gmail y Google Calendar</h3>
         <p class="small muted" style="margin: 0">VGen no ofrece una API pública autorizada, y Gmail/Google Calendar requieren una app OAuth propia en Google Cloud. Mientras tanto, pega solicitudes y correos en el Inbox (o importa archivos .eml/.txt) y exporta tu calendario en ICS desde Calendario.</p>

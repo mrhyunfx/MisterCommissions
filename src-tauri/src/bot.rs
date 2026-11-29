@@ -186,7 +186,9 @@ pub fn spawn(st: Arc<AppState>) {
                 Ok(c) => (Cfg::load(&c), token()),
                 Err(_) => (Cfg::default(), None),
             };
-            let missing = if !cfg.enabled {
+            let missing = if st.remote_mode.load(std::sync::atomic::Ordering::SeqCst) {
+                Some("Modo remoto: el bot de Discord se ejecuta en el servidor")
+            } else if !cfg.enabled {
                 Some("Sincronización desactivada")
             } else if tok.is_none() {
                 Some("Falta el token del bot")
@@ -198,7 +200,8 @@ pub fn spawn(st: Arc<AppState>) {
             if let Some(m) = missing {
                 set(&st, |s| {
                     s.state = "off".into();
-                    s.error = (m != "Sincronización desactivada").then(|| m.to_string());
+                    s.error = (m.starts_with("Falta")).then(|| m.to_string());
+                    s.progress = m.starts_with("Modo remoto").then(|| m.to_string());
                 });
                 let _ = tokio::time::timeout(Duration::from_secs(120), st.bot_restart.notified()).await;
                 continue;

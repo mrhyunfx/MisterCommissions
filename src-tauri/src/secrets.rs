@@ -10,8 +10,17 @@ pub const SERVER_TOKEN: &str = "server_token";
 
 /// En el servidor (Docker) no hay almacén de credenciales: las claves llegan por variables de entorno
 /// MC_SECRET_<USUARIO>, p. ej. MC_SECRET_DISCORD_BOT_TOKEN y MC_SECRET_OPENROUTER_API_KEY.
+/// También se aceptan los nombres de despliegue DISCORD_BOT_TOKEN y OPENROUTER_API_KEY.
 fn env(user: &str) -> Option<String> {
-    std::env::var(format!("MC_SECRET_{}", user.to_uppercase())).ok().filter(|s| !s.trim().is_empty())
+    let alias = match user {
+        DISCORD => Some("DISCORD_BOT_TOKEN"),
+        OPENROUTER => Some("OPENROUTER_API_KEY"),
+        _ => None,
+    };
+    [Some(format!("MC_SECRET_{}", user.to_uppercase())), alias.map(String::from)]
+        .into_iter()
+        .flatten()
+        .find_map(|k| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
 }
 
 #[cfg(feature = "desktop")]

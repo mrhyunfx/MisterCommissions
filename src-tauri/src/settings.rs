@@ -39,7 +39,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
 ];
 
 /// Claves que solo escribe la app (no la interfaz).
-const INTERNAL: &[&str] = &["notified", "discord_cursor", "brief_cache", "discord_since", "team_skills_seeded"];
+const INTERNAL: &[&str] = &["notified", "discord_cursor", "brief_cache", "discord_since", "team_skills_seeded", "env_applied"];
 
 fn snowflake(v: &Value) -> bool {
     v.as_str().is_some_and(|s| (15..=22).contains(&s.len()) && s.chars().all(|c| c.is_ascii_digit()))
