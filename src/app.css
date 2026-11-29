@@ -32,6 +32,15 @@
   --radius: 10px;
   --radius-sm: 7px;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Capas: todo lo flotante usa estos niveles (nada de z-index sueltos). */
+  --z-chrome: 20;
+  --z-drawer: 40;
+  --z-popover: 55;
+  --z-modal: 60;
+  --z-palette: 80;
+  --z-toast: 90;
+  /* Superficie opaca para menús y paneles flotantes: nunca deja ver lo de detrás. */
+  --elevated: #16171c;
   --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "Inter", "Cantarell", sans-serif;
   --mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
   color-scheme: dark;
@@ -52,6 +61,7 @@
   --blue: #1f5cff;
   --blue-2: #1f5cff;
   --shadow: 0 18px 50px rgba(20, 20, 40, 0.14), 0 0 0 1px var(--line);
+  --elevated: #ffffff;
   color-scheme: light;
 }
 
@@ -221,3 +231,10 @@ label.field > span { font-size: 11.5px; color: var(--muted); }
   .print-area, .print-area * { visibility: visible; }
   .print-area { display: block !important; position: absolute; inset: 0; }
 }
+
+/* Paneles flotantes (popovers): opacos, por encima del contenido y dentro de la ventana. */
+.popover { position: fixed; z-index: var(--z-popover); background: var(--elevated); border: 1px solid var(--line-strong); border-radius: 12px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55); animation: popIn 0.16s var(--ease); max-height: calc(100vh - 80px); overflow: auto; }
+@keyframes popIn { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: none; } }
+.press { transition: transform 0.12s var(--ease); }
+.press:active { transform: scale(0.97); }

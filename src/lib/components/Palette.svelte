@@ -95,7 +95,7 @@
 {/if}
 
 <style>
-  .scrim { position: fixed; inset: 0; z-index: 80; background: rgba(0, 0, 0, 0.45); display: flex; justify-content: center; padding-top: 12vh; animation: fade 0.14s var(--ease); }
+  .scrim { position: fixed; inset: 0; z-index: var(--z-palette); background: rgba(0, 0, 0, 0.45); display: flex; justify-content: center; padding-top: 12vh; animation: fade 0.14s var(--ease); }
   .pal { width: min(640px, calc(100vw - 40px)); max-height: 60vh; display: flex; flex-direction: column; background: var(--surface); border-radius: 14px; box-shadow: var(--shadow); overflow: hidden; animation: pop 0.18s var(--ease); align-self: flex-start; }
   .in { display: flex; align-items: center; gap: 10px; padding: 0 14px; height: 50px; border-bottom: 1px solid var(--line); color: var(--muted); }
   .in input { flex: 1; border: 0; outline: 0; background: transparent; font-size: 15px; color: var(--text); font-weight: 300; }

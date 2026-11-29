@@ -76,7 +76,7 @@
 {/if}
 
 <style>
-  .ap { position: fixed; right: 16px; top: 58px; z-index: 45; width: min(520px, calc(100vw - 40px)); max-height: calc(100vh - 76px); display: flex; flex-direction: column; background: var(--surface); border-radius: 14px; box-shadow: var(--shadow); animation: pop 0.2s var(--ease); }
+  .ap { position: fixed; right: 16px; top: 58px; z-index: var(--z-popover); width: min(520px, calc(100vw - 40px)); max-height: calc(100vh - 76px); display: flex; flex-direction: column; background: var(--surface); border-radius: 14px; box-shadow: var(--shadow); animation: pop 0.2s var(--ease); }
   header { padding: 12px 14px 8px; border-bottom: 1px solid var(--line); }
   .input { margin: 6px 0 0; font-size: 12.5px; color: var(--text-2); max-height: 64px; overflow: auto; white-space: pre-wrap; }
   .body { padding: 12px 14px 14px; overflow: auto; }

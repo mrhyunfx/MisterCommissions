@@ -35,7 +35,7 @@
 
 <style>
   .scrim {
-    position: fixed; inset: 0; z-index: 60; display: grid; place-items: center;
+    position: fixed; inset: 0; z-index: var(--z-modal); display: grid; place-items: center;
     background: rgba(0, 0, 0, 0.55); animation: fade 0.16s var(--ease);
   }
   .modal {

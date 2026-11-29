@@ -23,24 +23,15 @@
   import Settings from "./lib/pages/Settings.svelte";
   import Inbox from "./lib/pages/Inbox.svelte";
   import Discord from "./lib/pages/Discord.svelte";
-  import AgentBar from "./lib/components/AgentBar.svelte";
   import GeminiMeter from "./lib/components/GeminiMeter.svelte";
   import AgentPanel from "./lib/components/AgentPanel.svelte";
   import { agent, startAgentEvents } from "./lib/agent.svelte";
 
+  // Dos secciones: lo demás (comisiones, clientes, calendario, Discord, finanzas…) vive dentro del Resumen,
+  // en el panel lateral de cada comisión o en Configuración. Las páginas siguen existiendo para el buscador (Ctrl+K).
   const NAV: { id: PageId; label: string; icon: string }[] = [
-    { id: "inbox", label: "Atención", icon: "inbox" },
-    { id: "discord", label: "Discord", icon: "send" },
-    { id: "dashboard", label: "Dashboard", icon: "dashboard" },
-    { id: "commissions", label: "Comisiones", icon: "briefcase" },
-    { id: "clients", label: "Clientes", icon: "users" },
-    { id: "calendar", label: "Calendario", icon: "calendar" },
-    { id: "time", label: "Control de tiempo", icon: "clock" },
-    { id: "finance", label: "Finanzas", icon: "wallet" },
-    { id: "quotes", label: "Cotizaciones", icon: "file" },
-    { id: "calculators", label: "Calculadoras", icon: "calculator" },
-    { id: "assistant", label: "Agente IA", icon: "sparkles" },
-    { id: "archive", label: "Archivo", icon: "archive" },
+    { id: "dashboard", label: "Resumen", icon: "dashboard" },
+    { id: "calculators", label: "Calculadora", icon: "calculator" },
   ];
 
   let ready = $state(false);
@@ -177,8 +168,8 @@
 
     <main class="main">
       <header class="top">
-        {#if app.page !== "dashboard" && app.page !== "assistant"}<AgentBar />{:else}<span class="grow"></span>{/if}
-        {#if agent.status?.pending_approvals}<button class="chip amber" title="Acciones del agente pendientes de aprobar" onclick={() => go("assistant")}>{agent.status.pending_approvals} por aprobar</button>{/if}
+        {#if app.page !== "dashboard"}<button class="back press" onclick={() => go("dashboard")}><Icon name="left" size={14} />Resumen</button>{/if}
+        <span class="grow"></span>
         <div class="row" style="flex: none">
           {#each app.running as r (r.id)}
             <div class="timer">
@@ -190,11 +181,6 @@
           {/each}
         </div>
         <GeminiMeter />
-        <div class="seg" title="Moneda de visualización">
-          {#each ["MXN", "USD"] as c}
-            <button class:on={app.settings.display_currency === c} onclick={() => setSetting("display_currency", c)}>{c}</button>
-          {/each}
-        </div>
         <button class="icon-btn" title="Cambiar tema" onclick={() => setSetting("theme", app.settings.theme === "light" ? "dark" : "light")}>
           <Icon name={app.settings.theme === "light" ? "moon" : "sun"} />
         </button>
@@ -256,9 +242,9 @@
 </div>
 
 <style>
-  .shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); height: 100vh; transition: grid-template-columns 0.22s var(--ease); }
+  .shell { display: grid; grid-template-columns: 200px minmax(0, 1fr); height: 100vh; transition: grid-template-columns 0.22s var(--ease); }
   .shell.collapsed { grid-template-columns: 60px minmax(0, 1fr); }
-  .side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; border-right: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(18px); min-width: 0; overflow: hidden; }
+  .side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; border-right: 1px solid var(--line); background: var(--surface); min-width: 0; overflow: hidden; }
   .brand { display: flex; align-items: center; gap: 10px; padding: 4px 6px 12px; white-space: nowrap; }
   .logo { width: 28px; height: 28px; flex: none; border-radius: 8px; display: grid; place-items: center; font-weight: 700; background: var(--blue); color: #fff; position: relative; }
   .logo::after { content: ""; position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%; background: var(--orange); border: 2px solid var(--bg); }
@@ -270,18 +256,21 @@
   .nav.on { background: var(--active); color: var(--text); font-weight: 700; }
   .nav.on :global(svg) { color: var(--blue-2); }
   .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-  .top { display: flex; align-items: center; gap: 8px; height: 50px; padding: 0 18px; border-bottom: 1px solid var(--line); background: var(--glass); backdrop-filter: blur(18px); flex: none; }
+  /* La cabecera es su propia capa (z-chrome): sus paneles nunca quedan debajo del contenido. */
+  .top { position: relative; z-index: var(--z-chrome); display: flex; align-items: center; gap: 8px; height: 50px; padding: 0 18px; border-bottom: 1px solid var(--line); background: var(--bg); flex: none; }
+  .back { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 6px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); cursor: pointer; }
+  .back:hover { background: var(--hover); color: var(--text); }
   .content { flex: 1; min-height: 0; overflow: auto; }
   .page { padding: 20px 24px 32px; max-width: 1500px; margin: 0 auto; height: 100%; display: flex; flex-direction: column; }
   .timer { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 4px 0 10px; border-radius: 15px; background: var(--orange-soft); max-width: 340px; }
   .timer .mono { color: var(--orange); }
   .link { all: unset; cursor: pointer; max-width: 180px; }
   .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--orange); flex: none; }
-  .drawer { position: fixed; right: 0; top: 0; z-index: 40; max-width: calc(100vw - 240px); height: 100vh; border-left: 1px solid var(--line); background: var(--surface); box-shadow: -24px 0 60px rgba(0, 0, 0, 0.45); animation: slide 0.22s var(--ease); display: flex; flex-direction: column; }
+  .drawer { position: fixed; right: 0; top: 0; z-index: var(--z-drawer); max-width: calc(100vw - 240px); height: 100vh; border-left: 1px solid var(--line); background: var(--surface); box-shadow: -24px 0 60px rgba(0, 0, 0, 0.45); animation: slide 0.22s var(--ease); display: flex; flex-direction: column; }
   .handle { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 3; }
   .handle:hover { background: var(--blue-soft); }
   @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
-  .toasts { position: fixed; right: 18px; bottom: 18px; z-index: 90; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
+  .toasts { position: fixed; right: 18px; bottom: 18px; z-index: var(--z-toast); display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
   .toast { display: flex; align-items: center; gap: 8px; max-width: 460px; padding: 9px 14px; border-radius: 10px; background: var(--surface-3); box-shadow: var(--shadow); animation: fadeIn 0.2s var(--ease); pointer-events: auto; }
   .toast.ok :global(svg) { color: var(--green); }
   .toast.error { background: #2a0f14; color: #ffd9dd; }

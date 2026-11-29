@@ -1,204 +1,216 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import { slide, fade } from "svelte/transition";
   import { api } from "../api";
-  import { app, openCommission, go, run, bump, toast } from "../state.svelte";
-  import { agent, md } from "../agent.svelte";
-  import { money, date, relDays, hours, parseDate, daysUntil, dateTime } from "../fmt";
+  import { app, openCommission, run, bump, toast } from "../state.svelte";
+  import { agent, ask } from "../agent.svelte";
+  import { dateTime } from "../fmt";
   import Icon from "../components/Icon.svelte";
-  import BarChart from "../components/BarChart.svelte";
   import AgentBar from "../components/AgentBar.svelte";
 
-  let period = $state("month");
-  let w: any = $state(null);
-  let d: any = $state(null);
-  let q: any = $state(null);
-  let brief: any = $state(null);
-  let briefBusy = $state(false);
-  let showMetrics = $state(false);
+  let s: any = $state(null);
+  let showFinished = $state(false);
+  let since: string | null = null;
+  let done = $state<Set<string>>(new Set());
 
-  // Todo sale de SQL/Rust (workspace, dashboard, ai_quota): funciona aunque la cuota de IA esté agotada.
+  // «Qué ha cambiado»: se compara con la última vez que se abrió el Resumen en este equipo.
+  onMount(() => {
+    try { since = localStorage.getItem("mc.lastSeen"); } catch {}
+    const t = setTimeout(() => { try { localStorage.setItem("mc.lastSeen", new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19)); } catch {} }, 4000);
+    return () => clearTimeout(t);
+  });
   $effect(() => {
     app.version;
-    app.settings.display_currency;
-    run(api.call("workspace")).then((r) => r && (w = r));
-    run(api.call("dashboard", { period })).then((r) => r && (d = r));
-    api.call("ai_quota").then((r) => (q = r)).catch(() => {});
+    api.call("summary", { since }).then((r) => (s = r)).catch((e) => toast(String(e), "error"));
   });
 
-  async function aiSummary() {
-    briefBusy = true;
-    const r = await run(api.call<any>("brief_get", { kind: "daily", force: true }));
-    if (r) {
-      brief = r;
-      if (r.error) toast(r.error, "error");
+  const key = (g: any, it: any) => `${g.commission_id}:${it.kind}:${it.id ?? it.text}`;
+  async function act(g: any, it: any) {
+    const k = key(g, it);
+    const ok = await (async () => {
+      switch (it.kind) {
+        case "task": return run(api.save("tasks", { id: it.id, done: true }), "Tarea terminada");
+        case "payment": return run(api.save("payments", { id: it.id, confirmed: true }), "Pago marcado como recibido");
+        case "approval": return run(api.call("agent_approve", { ids: [it.id] }), "Cambio aplicado");
+        case "ticket": return run(api.call("discord_ticket_action", { ticketId: it.id, action: "resume" }), "Reanudando el análisis");
+        case "reply": return run(api.call("open_url", { url: it.url }));
+        default: return g.commission_id ? openCommission(g.commission_id) : undefined;
+      }
+    })();
+    if (ok !== undefined && ["task", "payment", "approval"].includes(it.kind)) {
+      done = new Set([...done, k]);
+      setTimeout(bump, 260);
     }
-    briefBusy = false;
   }
-  async function done(taskId: number) {
-    await run(api.save("tasks", { id: taskId, done: true }), "Tarea completada");
-    bump();
+  async function reject(g: any, it: any) {
+    if ((await run(api.call("agent_reject", { ids: [it.id] }), "Propuesta descartada")) !== undefined) {
+      done = new Set([...done, key(g, it)]);
+      setTimeout(bump, 260);
+    }
   }
-
-  const ccy = $derived(d?.currency ?? "MXN");
-  const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
-  function keyLabel(k: string) {
-    if (period === "month") return MONTHS[+k.slice(5, 7) - 1];
-    if (period === "year") return k;
-    const x = parseDate(k);
-    return x ? `${x.getDate()}/${x.getMonth() + 1}` : k;
-  }
-  const hello = $derived(app.settings.owner_name ? `Hola, ${app.settings.owner_name}` : "Centro de trabajo");
-  const PRIO: Record<string, string> = { urgent: "red", high: "orange", normal: "", low: "" };
-  const STATUS: Record<string, string> = Object.fromEntries(
-    (app.schema?.entities.find((e: any) => e.name === "commissions")?.cols.find((c: any) => c.name === "status")?.options ?? []).map((o: any) => [o[0], o[1]]),
-  );
-  const ENT: Record<string, string> = { commissions: "Comisión", clients: "Cliente", tasks: "Tarea", payments: "Pago", members: "Integrante", inbox: "Bandeja", reminders: "Recordatorio", availability: "Disponibilidad", categories: "Categoría" };
-  const ACT: Record<string, string> = { create: "creado", update: "actualizado", delete: "a la papelera", restore: "restaurado", purge: "eliminado", ai_import: "importado con IA" };
-  const upcoming7 = $derived((w?.upcoming ?? []).filter((u: any) => (daysUntil(u.due) ?? 99) <= 7).length);
-  const qTone = $derived(!q || ["unavailable", "paused", "exhausted"].includes(q.status) ? "" : q.pct_available > 50 ? "green" : q.pct_available >= 20 ? "amber" : "red");
+  const ACTION: Record<string, string> = { task: "Terminar", payment: "Lo recibí", approval: "Aprobar", reply: "Abrir Discord", ticket: "Reanudar", ask: "Abrir", change: "Revisar" };
+  const ICON: Record<string, string> = { task: "check", payment: "wallet", approval: "sparkles", reply: "send", ticket: "refresh", ask: "alert", change: "edit" };
+  const todo = $derived((s?.todo ?? []) as any[]);
+  const visible = (g: any) => g.items.filter((it: any) => !done.has(key(g, it)));
+  const first = $derived(todo.find((g) => g.commission_id));
+  const count = $derived(todo.reduce((n, g) => n + g.items.length, 0) - done.size);
+  const list = $derived(((s?.commissions ?? []) as any[]).filter((c) => (showFinished ? !c.open : c.open)));
+  const due = (d: number | null) => (d == null ? "" : d < 0 ? `atrasada ${-d} d` : d === 0 ? "hoy" : d === 1 ? "mañana" : `en ${d} días`);
+  const EXAMPLES = ["¿Qué tenemos pendiente?", "¿Qué debemos entregar primero?", "Agenda una nueva comisión", "Resume los cambios del cliente"];
 </script>
 
-<div class="page-head">
-  <div>
-    <h1>{hello}</h1>
-    <p>{new Intl.DateTimeFormat("es-MX", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}{w ? ` · ${w.members.reduce((s: number, m: any) => s + m.available_hours_today, 0)} h disponibles hoy` : ""}</p>
-  </div>
-  <button class="btn sm" onclick={() => go("inbox")}><Icon name="inbox" size={14} />Atención{agent.status?.inbox_open ? ` · ${agent.status.inbox_open}` : ""}</button>
+<div class="head">
+  <h1>
+    {#if !s}Cargando…{:else if count > 0}{count} {count === 1 ? "cosa por hacer" : "cosas por hacer"}.{#if first}{" "}<span class="lead">Lo primero: {first.title}.</span>{/if}{:else}Todo al día.{/if}
+  </h1>
+  {#if s}
+    <p class="metrics">
+      <span><b>{s.active}</b> comisiones activas</span>
+      <span class:warn={s.attention > 0}><b>{s.attention}</b> {s.attention === 1 ? "pendiente" : "pendientes"} de atención</span>
+      <span><b>{s.upcoming_week}</b> {s.upcoming_week === 1 ? "entrega" : "entregas"} esta semana</span>
+    </p>
+  {/if}
 </div>
 
-<AgentBar placeholder="«¿Qué tenemos que hacer hoy?» · «Ya terminé la animación de Luna» · «Esta semana solo puedo una hora al día»" />
-
-{#if w}
-  {#if w.next_action}
-    <div class="next"><Icon name="bolt" size={15} /><span class="tiny muted">Siguiente acción</span><b class="small">{w.next_action}</b></div>
-  {/if}
-
-  <div class="kpis">
-    <button class="kpi" onclick={() => go("commissions")}><span>Activas</span><b>{w.counts.active ?? 0}</b></button>
-    <button class="kpi" onclick={() => go("commissions")}><span>Finalizadas</span><b>{w.counts.finished ?? 0}</b></button>
-    <button class="kpi" onclick={() => go("calendar")}><span>Entregas · 7 días</span><b>{upcoming7}</b></button>
-    <button class="kpi" onclick={() => go("finance")}><span>Ingresos del mes</span><b class="num">{money(w.finance.month_net, w.finance.currency)}</b></button>
-    <button class="kpi" onclick={() => go("finance")}><span>Por cobrar</span><b class="num">{money(w.finance.to_collect, w.finance.currency)}</b></button>
-    <button class="kpi" class:warn={w.unverified_payments > 0} onclick={() => go("inbox")}><span>Pagos sin verificar</span><b>{w.unverified_payments}</b></button>
-    <button class="kpi" class:warn={w.unanswered_total > 0} onclick={() => go("discord")}><span>Sin responder</span><b>{w.unanswered_total}</b></button>
-    <div class="kpi"><span>✦ Gemini</span><b class={qTone}>{q ? (q.status === "ok" ? `${q.pct_available} %` : q.status === "exhausted" ? "agotada" : "pausa") : "—"}</b></div>
+<div class="agent">
+  <AgentBar placeholder="Pídele algo al agente: «Ya terminé la animación de Luna», «Esta semana solo puedo una hora al día»…" />
+  <div class="examples">
+    {#each EXAMPLES as e}<button class="ex press" disabled={agent.running} onclick={() => ask(e)}>{e}</button>{/each}
   </div>
+</div>
 
-  <div class="grid top">
-    {#each w.members as m (m.id)}
-      <section class="card member">
-        <div class="row between">
-          <b class="row" style="gap: 6px"><span class="sw" style="background: {m.color ?? 'var(--blue)'}"></span>{m.name}</b>
-          <span class="tiny muted">hoy {m.available_hours_today} h{m.week ? ` · semana ${hours(m.week[0])} de ${hours(m.week[1])}` : ""}</span>
+{#if s}
+  <div class="layout">
+    <section class="todo">
+      <h2>Qué tenemos que hacer</h2>
+      {#each todo as g (g.commission_id ?? g.title)}
+        {@const items = visible(g)}
+        {#if items.length}
+          <article class="group" transition:fade={{ duration: 180 }}>
+            <button class="gh" onclick={() => g.commission_id && openCommission(g.commission_id)} disabled={!g.commission_id}>
+              <span class="gt">{g.title}</span>
+              {#if g.client}<span class="muted">{g.client}</span>{/if}
+              <span class="grow"></span>
+              {#if g.days_left != null}<span class="when" class:late={g.late || g.days_left < 0} class:soon={!g.late && g.days_left >= 0 && g.days_left <= 3}>{g.late && g.days_left >= 0 ? "no llega a tiempo" : due(g.days_left)}</span>{/if}
+            </button>
+            {#each items as it (key(g, it))}
+              <div class="item" out:slide={{ duration: 200 }}>
+                <span class="ic {it.kind}"><Icon name={ICON[it.kind] ?? "dot"} size={13} /></span>
+                <span class="tx">
+                  <span class="t" title={it.text}>{it.kind === "task" ? `Continuar: ${it.text}` : it.text}</span>
+                  {#if it.kind === "task"}<span class="sub">{#if it.member}<i class="mdot" style="background: {it.color ?? 'var(--blue)'}"></i>{/if}{[it.member, it.when, `${it.hours} h`].filter(Boolean).join(", ")}</span>
+                  {:else if it.hint}<span class="sub">{it.hint}</span>
+                  {:else if it.since}<span class="sub">Escribió el {dateTime(it.since)}</span>{/if}
+                </span>
+                {#if it.kind === "approval"}<button class="btn sm ghost press" onclick={() => reject(g, it)}>Descartar</button>{/if}
+                <button class="btn sm press" class:primary={it.kind === "approval"} onclick={() => act(g, it)}>{ACTION[it.kind] ?? "Abrir"}</button>
+              </div>
+            {/each}
+          </article>
+        {/if}
+      {:else}
+        <div class="empty">
+          <Icon name="check" size={26} />
+          <span>Nada pendiente. Cuando llegue un ticket nuevo o el agente detecte algo, aparecerá aquí.</span>
         </div>
-        {#if m.week}<div class="load"><span style="width: {Math.min(100, (m.week[0] / Math.max(m.week[1], 0.1)) * 100)}%"></span></div>{/if}
-        <div class="tasks">
-          {#each m.next as t (t.task_id)}
-            <div class="task">
-              <button class="ck" title="Marcar como hecha" aria-label="Completar" onclick={() => done(t.task_id)}></button>
-              <button class="lnk grow" onclick={() => openCommission(t.commission_id, "tasks")}>
-                <span class="small">{t.title}</span>
-                <span class="tiny muted">{t.commission}</span>
-              </button>
-              {#if PRIO[t.priority]}<span class="dot {PRIO[t.priority]}" title="Prioridad {t.priority}"></span>{/if}
-              <span class="tiny muted num">{t.hours} h</span>
-              <span class="chip tiny">{t.start === w.date ? "hoy" : date(t.start, true)}</span>
-            </div>
-          {:else}
-            <p class="small muted">{m.available_hours_today > 0 ? "Sin tareas planificadas esta semana." : "Día libre."}</p>
-          {/each}
-        </div>
-      </section>
-    {/each}
-    <section class="card side">
-      <h3>Proyectos en riesgo</h3>
-      {#each w.at_risk as c (c.id)}
-        <button class="line" onclick={() => openCommission(c.id)}><span class="dot red"></span><span class="small grow ellipsis">{c.title}</span><span class="tiny muted">{c.late ? "no llega" : `${c.slack_days} d de margen`}</span></button>
-      {:else}<p class="small muted">Ninguno.</p>{/each}
-      <h3 style="margin-top: 10px">Clientes esperando respuesta</h3>
-      {#each w.unanswered as t (t.id)}
-        <button class="line" onclick={() => run(api.call("open_url", { url: t.url }))}><Icon name="send" size={12} /><span class="small grow ellipsis">{t.client ?? `#${t.name}`}</span><span class="tiny muted">{dateTime(t.since)}</span></button>
-      {:else}<p class="small muted">Nadie esperando.</p>{/each}
-    </section>
-  </div>
-
-  <div class="grid bottom">
-    <section class="card">
-      <h3>Producción</h3>
-      {#each w.production as c (c.id)}
-        <button class="prod" onclick={() => openCommission(c.id)}>
-          <span class="col grow" style="gap: 2px; min-width: 0">
-            <span class="row small" style="gap: 6px"><span class="ellipsis">{c.title}</span>{#if c.status}<span class="chip tiny">{STATUS[c.status] ?? c.status}</span>{/if}</span>
-            <span class="bar"><span style="width: {c.progress ?? 0}%" class:late={c.late}></span></span>
-          </span>
-          <span class="tiny muted right">{c.progress ?? 0}% tareas<br />{c.remaining_hours} h · {c.due ? relDays(daysUntil(c.due)) : "sin fecha"}</span>
-        </button>
-      {:else}<p class="small muted">Sin trabajo abierto.</p>{/each}
-    </section>
-    <section class="card">
-      <h3>Actividad reciente</h3>
-      {#each w.activity as a}
-        <div class="act tiny"><span class="muted">{dateTime(a.at)}</span><span>{ENT[a.entity] ?? a.entity} {a.entity_id ?? ""} · {ACT[a.action] ?? a.action}</span></div>
-      {:else}<p class="small muted">Sin actividad.</p>{/each}
-    </section>
-    <section class="card">
-      <h3>Hoy en finanzas y recordatorios</h3>
-      <div class="kv"><span>Neto del año</span><b class="num">{money(w.finance.year_net, w.finance.currency)}</b></div>
-      <div class="kv"><span>Declarado sin verificar</span><b class="num">{money(w.finance.unverified, w.finance.currency)}</b></div>
-      {#each w.reminders as r (r.id)}
-        <div class="line static"><Icon name="clock" size={13} /><span class="small grow">{r.title}</span><button class="icon-btn" title="Hecho" onclick={async () => { await run(api.save("reminders", { id: r.id, done: true })); bump(); }}><Icon name="check" size={13} /></button></div>
       {/each}
-      <button class="btn sm ghost" style="margin-top: 6px" disabled={briefBusy || !agent.status?.has_key} onclick={aiSummary}><Icon name="sparkles" size={13} />{briefBusy ? "Redactando…" : "Resumen redactado por IA"}</button>
-      {#if brief?.text}<div class="md small" style="margin-top: 6px">{@html md(brief.text)}</div>{/if}
     </section>
-  </div>
-{/if}
 
-<button class="btn ghost sm" style="margin: 12px 0 6px; align-self: flex-start" onclick={() => (showMetrics = !showMetrics)}><Icon name={showMetrics ? "down" : "right"} size={13} />Métricas de ingresos</button>
-{#if showMetrics && d}
-  <div class="card">
-    <div class="row between" style="margin-bottom: 8px"><h3 style="margin: 0">Ingresos recibidos</h3>
-      <div class="seg">{#each [["day", "Día"], ["week", "Semana"], ["month", "Mes"], ["year", "Año"]] as [k, l]}<button class:on={period === k} onclick={() => (period = k)}>{l}</button>{/each}</div></div>
-    <BarChart keys={d.chart.keys} series={d.chart.series} currency={ccy} labelOf={keyLabel} />
-    <div class="row small" style="margin-top: 8px; gap: 18px"><span>Neto del periodo <b>{money(d.chart.net, ccy)}</b></span><span class="muted">Comisiones de plataformas {money(d.chart.fees, ccy)} · horas: {hours(d.hours.week)} semana, {hours(d.hours.month)} mes</span></div>
+    <aside class="rail">
+      <section>
+        <div class="rh"><h2>{showFinished ? "Finalizadas" : "Comisiones activas"}</h2><button class="lnk" onclick={() => (showFinished = !showFinished)}>{showFinished ? "Ver activas" : "Ver finalizadas"}</button></div>
+        {#each list as c (c.id)}
+          <button class="row-c" onclick={() => openCommission(c.id)}>
+            <span class="tx">
+              <span class="t" title={c.title}>{c.title}</span>
+              <span class="sub" title={c.next ?? ""}>{c.client ?? "Sin cliente"}{c.next ? `. Siguiente: ${c.next}` : ""}</span>
+            </span>
+            <span class="side">
+              <span class="st" class:late={c.late}>{c.status_label}</span>
+              {#if c.due}<span class="sub">{new Date(c.due + "T12:00:00").toLocaleDateString("es-MX", { day: "numeric", month: "short" })}</span>{/if}
+            </span>
+          </button>
+        {:else}<p class="muted small">{showFinished ? "Aún no hay comisiones finalizadas." : "Sin comisiones activas."}</p>{/each}
+      </section>
+
+      {#if s.waiting.length}
+        <section>
+          <h2>Esperan respuesta</h2>
+          {#each s.waiting as w}
+            <button class="row-c" onclick={() => run(api.call("open_url", { url: w.url }))}>
+              {#if w.avatar}<img class="av" src={w.avatar} alt="" loading="lazy" />{:else}<span class="av">{w.client.slice(0, 1).toUpperCase()}</span>{/if}
+              <span class="tx"><span class="t">{w.client}</span><span class="sub">desde el {dateTime(w.since)}</span></span>
+              <Icon name="external" size={13} />
+            </button>
+          {/each}
+        </section>
+      {/if}
+
+      {#if s.upcoming.length}
+        <section>
+          <h2>Próximas entregas</h2>
+          {#each s.upcoming as u (u.id)}
+            <button class="row-c" onclick={() => openCommission(u.id)}>
+              <span class="tx"><span class="t" title={u.title}>{u.title}</span></span>
+              <span class="when" class:late={u.late || u.days_left < 0} class:soon={u.days_left >= 0 && u.days_left <= 3}>{u.label}</span>
+            </button>
+          {/each}
+        </section>
+      {/if}
+
+      {#if s.changes.length}
+        <details class="changes" open>
+          <summary><h2>Desde tu última visita</h2></summary>
+          {#each s.changes as c}<p class="small"><span class="muted">{dateTime(c.at)}</span> {c.text}</p>{/each}
+        </details>
+      {/if}
+    </aside>
   </div>
 {/if}
 
 <style>
-  .next { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 8px 12px; border-radius: 10px; border: 1px solid rgba(255, 122, 26, 0.3); background: var(--orange-soft); }
-  .next :global(svg) { color: var(--orange); flex: none; }
-  .kpis { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
-  .kpi { display: flex; flex-direction: column; gap: 2px; padding: 9px 11px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color 0.15s; animation: rise 0.25s ease-out both; }
-  .kpi:hover { border-color: rgba(91, 140, 255, 0.35); }
-  .kpi span { font-size: 11px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .kpi b { font-size: 17px; font-weight: 700; }
-  .kpi.warn b { color: var(--amber); }
-  .kpi b.green { color: var(--green); }
-  .kpi b.amber { color: var(--amber); }
-  .kpi b.red { color: var(--red); }
-  .top { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(260px, 0.8fr); margin-top: 10px; }
-  .bottom { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); margin-top: 10px; }
-  .card { animation: rise 0.3s ease-out both; }
-  @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-  h3 { margin: 0 0 6px; font-size: 13px; }
-  .member { display: flex; flex-direction: column; gap: 6px; }
-  .sw { width: 9px; height: 9px; border-radius: 50%; }
-  .load, .bar { display: block; height: 4px; border-radius: 99px; background: var(--line); overflow: hidden; }
-  .load span, .bar span { display: block; height: 100%; background: var(--blue); border-radius: 99px; transition: width 0.4s ease; }
-  .bar span.late { background: var(--red); }
-  .tasks { display: flex; flex-direction: column; max-height: 300px; overflow: auto; }
-  .task { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px solid var(--line); }
-  .ck { width: 15px; height: 15px; border-radius: 50%; border: 1.5px solid var(--line-strong); background: transparent; cursor: pointer; flex: none; transition: background 0.15s, border-color 0.15s; }
-  .ck:hover { border-color: var(--green); background: var(--green-soft); }
-  .lnk { all: unset; cursor: pointer; display: flex; flex-direction: column; min-width: 0; }
-  .line, .prod { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px; margin: 0 -6px; border: 0; background: transparent; border-radius: 6px; cursor: pointer; text-align: left; color: inherit; font: inherit; }
-  .line:hover, .prod:hover { background: var(--hover); }
-  .line.static { cursor: default; }
-  .right { text-align: right; flex: none; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex: none; }
-  .dot.red { background: var(--red); }
-  .dot.orange { background: var(--orange); }
-  .task .num, .task .chip { white-space: nowrap; flex: none; }
-  .act { display: flex; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); }
-  .kv { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 12.5px; }
-  @media (max-width: 1250px) { .kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); } .top, .bottom { grid-template-columns: 1fr 1fr; } }
+  .head { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+  h1 { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; max-width: 70ch; }
+  .lead { color: var(--text-2); font-weight: 400; }
+  .metrics { display: flex; gap: 22px; margin: 0; color: var(--text-2); flex-wrap: wrap; }
+  .metrics b { color: var(--text); font-weight: 600; }
+  .metrics .warn b { color: var(--amber); }
+  .agent { display: flex; flex-direction: column; gap: 8px; margin-bottom: 20px; }
+  .examples { display: flex; gap: 6px; flex-wrap: wrap; }
+  .ex { height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text-2); font-size: 12px; cursor: pointer; transition: color 0.15s var(--ease), border-color 0.15s var(--ease); }
+  .ex:hover:not(:disabled) { color: var(--text); border-color: var(--line-strong); }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); gap: 28px; align-items: start; min-height: 0; }
+  h2 { font-size: 13px; font-weight: 600; color: var(--text-2); margin: 0 0 8px; }
+  .todo { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+  .group { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
+  .gh { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 12px 14px 8px; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; min-width: 0; }
+  .gh:disabled { cursor: default; }
+  .gh:hover:not(:disabled) .gt { color: var(--blue-2); }
+  .gt { font-size: 15px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color 0.15s var(--ease); }
+  .gh .muted { white-space: nowrap; flex: none; }
+  .when { font-size: 12px; color: var(--text-2); white-space: nowrap; flex: none; }
+  .when.soon { color: var(--amber); }
+  .when.late { color: var(--red); }
+  .item { display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-top: 1px solid var(--line); min-width: 0; }
+  .ic { width: 26px; height: 26px; flex: none; display: grid; place-items: center; border-radius: 8px; background: var(--surface-2); color: var(--text-2); }
+  .ic.approval { color: var(--blue-2); background: var(--blue-soft); }
+  .ic.payment, .ic.reply { color: var(--amber); background: var(--amber-soft); }
+  .ic.ticket { color: var(--red); background: var(--red-soft); }
+  .tx { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+  .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
+  .mdot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
+  .item .btn { flex: none; }
+  .rail { display: flex; flex-direction: column; gap: 22px; min-width: 0; position: sticky; top: 0; }
+  .rh { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .lnk { border: 0; background: none; color: var(--blue-2); font-size: 12px; cursor: pointer; padding: 0; }
+  .row-c { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 8px; margin: 0 -8px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; min-width: 0; transition: background 0.15s var(--ease); }
+  .row-c:hover { background: var(--hover); }
+  .row-c .side { display: flex; flex-direction: column; align-items: flex-end; flex: none; }
+  .st { font-size: 12px; color: var(--text-2); white-space: nowrap; }
+  .st.late { color: var(--red); }
+  .av { width: 26px; height: 26px; border-radius: 50%; flex: none; display: grid; place-items: center; background: var(--surface-3); font-size: 12px; font-weight: 600; object-fit: cover; }
+  .changes summary { list-style: none; cursor: pointer; }
+  .changes p { margin: 4px 0; }
+  @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } .rail { position: static; } }
 </style>
