@@ -344,6 +344,8 @@ pub struct RunInput {
     pub image: Option<String>,
     pub source: String,
     pub inbox_id: Option<i64>,
+    /// Contexto de confianza calculado por la app (p. ej. el ticket de Discord y su comisión). Va fuera de <data>.
+    pub context: Option<String>,
 }
 
 /// Ciclo completo. Una sola ejecución a la vez; la base se bloquea solo durante cada paso, nunca durante la red.
@@ -375,7 +377,8 @@ async fn run_inner(st: &AppState, client: &ai::Client, input: RunInput) -> R<Val
         format!("{ctx}\nInstrucción del usuario:\n{text}")
     } else {
         format!(
-            "{ctx}\nNuevo elemento de la bandeja de entrada (origen: {}). Interprétalo y organízalo con las herramientas: cliente, comisión nueva o existente, tareas, planificación y pendientes.\n<data>\n{}\n</data>",
+            "{ctx}{}\nNuevo elemento de la bandeja de entrada (origen: {}). Interprétalo y organízalo con las herramientas: cliente, comisión nueva o existente, tareas, planificación y pendientes.\n<data>\n{}\n</data>",
+            input.context.as_deref().map(|c| format!("\n{c}")).unwrap_or_default(),
             input.source,
             text.replace("</data>", "</ data>").replace("<data>", "< data>")
         )

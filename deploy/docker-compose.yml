@@ -1,0 +1,25 @@
+# MisterCommissions en un VPS: el servidor solo es accesible por HTTPS a través de Caddy (certificado automático).
+# 1) cp deploy/.env.example deploy/.env y rellénalo   2) cd deploy && docker compose up -d --build
+services:
+  mc:
+    build: ..
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - mc-data:/data
+    expose:
+      - "8787"
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [mc]
+    ports:
+      - "80:80"
+      - "443:443"
+    env_file: .env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+volumes:
+  mc-data:
+  caddy-data:

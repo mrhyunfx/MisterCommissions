@@ -25,10 +25,31 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("agent_daily_summary", "true"),
     ("discord_enabled", "false"),
     ("discord_channels", "[]"),
+    ("discord_guild", "\"\""),
+    ("discord_categories", "[]"),
+    ("discord_team_roles", "[]"),
+    ("discord_admin_channel", "\"\""),
+    ("discord_rules", r#"{"include":[],"exclude":["transcript*","*-logs","ticket-logs"],"closed":["closed-*","cerrado-*","*-closed"],"bots":[]}"#),
+    ("discord_debounce_min", "10"),
+    ("discord_max_runs_day", "40"),
+    ("discord_ai_notice", "true"),
+    ("discord_notice_text", "\"ℹ️ Para organizar tu pedido, los mensajes relevantes de este ticket pueden procesarse con inteligencia artificial (sin usarse para entrenar modelos). Un integrante del equipo te responderá personalmente.\""),
+    ("discord_daily_hour", "9"),
+    ("discord_unanswered_hours", "12"),
 ];
 
 /// Claves que solo escribe la app (no la interfaz).
-const INTERNAL: &[&str] = &["notified", "discord_cursor", "brief_cache"];
+const INTERNAL: &[&str] = &["notified", "discord_cursor", "brief_cache", "discord_since", "team_skills_seeded"];
+
+fn snowflake(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| (15..=22).contains(&s.len()) && s.chars().all(|c| c.is_ascii_digit()))
+}
+fn snowflakes(v: &Value, max: usize) -> bool {
+    v.as_array().is_some_and(|a| a.len() <= max && a.iter().all(snowflake))
+}
+fn patterns(v: &Value) -> bool {
+    v.as_array().is_some_and(|a| a.len() <= 30 && a.iter().all(|x| x.as_str().is_some_and(|s| !s.trim().is_empty() && s.len() <= 100)))
+}
 
 fn validate(key: &str, v: &Value) -> R<()> {
     let ok = match key {
@@ -47,10 +68,19 @@ fn validate(key: &str, v: &Value) -> R<()> {
         "last_update_check" => v.as_str().is_some_and(|s| s.len() <= 40),
         "autonomy" => v.as_str().is_some_and(|s| ["automatic", "assisted", "supervised"].contains(&s)),
         "buffer_pct" => v.as_f64().is_some_and(|h| (0.0..=200.0).contains(&h)),
-        "agent_daily_summary" | "discord_enabled" => v.is_boolean(),
-        "discord_channels" => v.as_array().is_some_and(|a| {
-            a.len() <= 20 && a.iter().all(|x| x.as_str().is_some_and(|s| (15..=22).contains(&s.len()) && s.chars().all(|c| c.is_ascii_digit())))
+        "agent_daily_summary" | "discord_enabled" | "discord_ai_notice" => v.is_boolean(),
+        "discord_channels" | "discord_categories" | "discord_team_roles" => snowflakes(v, 50),
+        "discord_guild" | "discord_admin_channel" => v.as_str() == Some("") || snowflake(v),
+        "discord_rules" => v.as_object().is_some_and(|o| {
+            o.keys().all(|k| ["include", "exclude", "closed", "bots"].contains(&k.as_str()))
+                && ["include", "exclude", "closed"].iter().all(|k| o.get(*k).is_none_or(patterns))
+                && o.get("bots").is_none_or(|b| snowflakes(b, 20))
         }),
+        "discord_debounce_min" => v.as_f64().is_some_and(|h| (0.0..=1440.0).contains(&h)),
+        "discord_max_runs_day" => v.as_f64().is_some_and(|h| (0.0..=1000.0).contains(&h)),
+        "discord_notice_text" => v.as_str().is_some_and(|s| s.len() <= 1500),
+        "discord_daily_hour" => v.as_f64().is_some_and(|h| (0.0..=23.0).contains(&h) && h.fract() == 0.0),
+        "discord_unanswered_hours" => v.as_f64().is_some_and(|h| (1.0..=720.0).contains(&h)),
         "commissions_view" => v.as_str().is_some_and(|s| ["table", "cards", "kanban"].contains(&s)),
         _ => return err(format!("Ajuste desconocido: {key}")),
     };

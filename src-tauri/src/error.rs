@@ -55,7 +55,10 @@ macro_rules! from_err {
 from_err!(
     std::io::Error => "Error de archivo: ",
     serde_json::Error => "JSON inválido: ",
-    reqwest::Error => "Error de red: ",
+    reqwest::Error => "Error de red: "
+);
+#[cfg(feature = "desktop")]
+from_err!(
     keyring::Error => "Almacén de credenciales: ",
     tauri::Error => "Error interno: "
 );

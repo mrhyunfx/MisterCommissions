@@ -12,15 +12,21 @@ export interface Query {
   trash?: boolean;
 }
 
+/** Comandos nativos del escritorio; todo lo demás va por `call` (base local o servidor del equipo). */
+const NATIVE = new Set(["app_info", "remote_set", "remote_clear", "open_path", "open_url", "open_data_dir"]);
+function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  return NATIVE.has(cmd) ? invoke<T>(cmd, args) : invoke<T>("call", { cmd, args: args ?? {} });
+}
+
 /** Toda la lógica y validación vive en Rust; aquí solo se llama a los comandos. */
 export const api = {
-  list: (entity: string, query: Query = {}) => invoke<Page>("entity_list", { entity, query }),
-  get: (entity: string, id: number) => invoke<Row>("entity_get", { entity, id }),
-  save: (entity: string, data: Row) => invoke<Row>("entity_save", { entity, data }),
-  del: (entity: string, id: number) => invoke<void>("entity_delete", { entity, id }),
-  restore: (entity: string, id: number) => invoke<void>("entity_restore", { entity, id }),
-  purge: (entity: string, id: number) => invoke<void>("entity_purge", { entity, id }),
-  call: <T = any>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args),
+  list: (entity: string, query: Query = {}) => invokeCmd<Page>("entity_list", { entity, query }),
+  get: (entity: string, id: number) => invokeCmd<Row>("entity_get", { entity, id }),
+  save: (entity: string, data: Row) => invokeCmd<Row>("entity_save", { entity, data }),
+  del: (entity: string, id: number) => invokeCmd<void>("entity_delete", { entity, id }),
+  restore: (entity: string, id: number) => invokeCmd<void>("entity_restore", { entity, id }),
+  purge: (entity: string, id: number) => invokeCmd<void>("entity_purge", { entity, id }),
+  call: <T = any>(cmd: string, args?: Record<string, unknown>) => invokeCmd<T>(cmd, args),
 };
 
 /** Lista completa (paginando) para selectores; limitada a 2000 elementos. */

@@ -621,7 +621,24 @@ pub fn seed(conn: &Connection) -> R<()> {
     for (k, v) in crate::settings::DEFAULTS {
         conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", params![k, v])?;
     }
-    seed_members(conn)
+    seed_members(conn)?;
+    seed_skills(conn)
+}
+
+/// Especialidades iniciales del equipo de dos (una sola vez; después se editan en Configuración › Equipo).
+pub const SKILLS_1: &[&str] = &["lyric video", "after effects", "motion graphics", "minecraft in-game", "fancymenu", "composición", "edición", "tráiler", "cinemática", "colaborativo"];
+pub const SKILLS_2: &[&str] = &["blender", "modelado 3d", "animación 3d", "3d", "rigging", "escenarios", "assets", "tráiler", "cinemática", "colaborativo"];
+
+fn seed_skills(conn: &Connection) -> R<()> {
+    if crate::settings::get(conn, "team_skills_seeded").is_some() {
+        return Ok(());
+    }
+    let mut st = conn.prepare("SELECT id FROM members WHERE deleted_at IS NULL ORDER BY is_owner DESC, id LIMIT 2")?;
+    let ids: Vec<i64> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    for (id, skills) in ids.iter().zip([SKILLS_1, SKILLS_2]) {
+        conn.execute("UPDATE members SET skills = ? WHERE id = ? AND skills = '[]'", params![json!(skills).to_string(), id])?;
+    }
+    crate::settings::set_internal(conn, "team_skills_seeded", &json!(true))
 }
 
 /// Equipo inicial a partir de los ajustes previos (v1): titular + integrantes; somos un equipo de dos por defecto.

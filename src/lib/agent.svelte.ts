@@ -80,6 +80,7 @@ export const TOOL_LABEL: Record<string, string> = {
   register_payment_claim: "Registrar pago declarado (sin verificar)", create_reminder: "Crear recordatorio",
   calculate_project_estimate: "Estimar horas", generate_daily_summary: "Resumen diario", generate_weekly_summary: "Resumen semanal",
   detect_deadline_conflicts: "Detectar conflictos de entrega", get_project_history: "Consultar historial", record_change_request: "Registrar cambio del cliente",
+  link_discord_ticket: "Vincular ticket de Discord",
 };
 export const WRITE_TOOLS = new Set([
   "create_client", "update_client", "create_commission", "update_commission", "categorize_commission", "create_task", "update_task", "complete_task",

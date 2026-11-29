@@ -95,6 +95,8 @@ pub fn defs() -> Vec<ToolDef> {
         ToolDef { name: "detect_deadline_conflicts", write: false, description: "Late or at-risk deliveries, same-day deliveries, deliveries on blocked days, with proposals.", params: obj(json!({}), &[]) },
         ToolDef { name: "get_project_history", write: false, description: "Past finished projects (hours, price, revisions) and per-category statistics.", params: obj(json!({"client_id": t("integer"), "category_id": t("integer"), "limit": t("integer")}), &[]) },
         ToolDef { name: "record_change_request", write: true, description: "Register a client change request on a commission: note, optional new tasks, revision count. If extra_work is true it flags it as out of the original budget and creates a reminder to send an additional quote.", params: obj(json!({"commission_id": t("integer"), "summary": t("string"), "is_revision": t("boolean"), "extra_work": t("boolean"), "new_tasks": strs(), "new_references": strs()}), &["commission_id", "summary"]) },
+        // Solo escribe metadatos del ticket (no datos del negocio): se ejecuta siempre, también en modo supervisado.
+        ToolDef { name: "link_discord_ticket", write: false, description: "Finish every Discord ticket item with this: link the ticket to its client and commission and store the cumulative summary, missing information, problems and who must act next.", params: obj(json!({"ticket_id": t("integer"), "client_id": t("integer"), "commission_id": t("integer"), "summary": t("string"), "missing_info": strs(), "problems": strs(), "waiting_on": en(&["client", "team", "none"])}), &["ticket_id", "summary"]) },
     ]
     .into_iter()
     .map(|mut d| {
@@ -492,6 +494,7 @@ pub fn execute(conn: &Connection, name: &str, a: &Value) -> R<Outcome> {
         }
         "get_project_history" => out(history(conn, i(a, "client_id"), i(a, "category_id"), i(a, "limit").unwrap_or(10))?, None),
         "record_change_request" => change_request(conn, a),
+        "link_discord_ticket" => out(crate::tickets::link(conn, a)?, None),
         _ => err(format!("Herramienta sin implementar: {name}")),
     }
 }
@@ -931,8 +934,9 @@ mod tests {
             assert_eq!(d.params["additionalProperties"], false);
         }
         let c = setup();
+        c.execute("INSERT INTO discord_tickets (channel_id, guild_id, name, created_at, updated_at) VALUES ('1', '1', 't', 'x', 'x')", []).unwrap();
         for d in ds.iter().filter(|d| !d.write) {
-            let args = match d.name { "find_client" => json!({"query": "x"}), "check_new_commission_fit" => json!({"hours": 5}), _ => json!({}) };
+            let args = match d.name { "find_client" => json!({"query": "x"}), "check_new_commission_fit" => json!({"hours": 5}), "link_discord_ticket" => json!({"ticket_id": 1, "summary": "x"}), _ => json!({}) };
             assert!(execute(&c, d.name, &args).is_ok(), "{} falla", d.name);
         }
     }

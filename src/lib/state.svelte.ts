@@ -1,7 +1,7 @@
 import { api, type Row } from "./api";
 
 export type PageId =
-  | "inbox" | "dashboard" | "commissions" | "clients" | "calendar" | "time" | "finance"
+  | "inbox" | "discord" | "dashboard" | "commissions" | "clients" | "calendar" | "time" | "finance"
   | "quotes" | "calculators" | "assistant" | "archive" | "settings";
 
 export interface Toast { id: number; text: string; kind: "info" | "ok" | "error" }

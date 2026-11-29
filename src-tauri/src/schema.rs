@@ -454,6 +454,7 @@ pub static ENTITIES: &[Entity] = &[
             h("weekday_hours", "Horas por día", Kind::Json),
             f("max_week_hours", "Máximo semanal (h)", Kind::Num),
             f("color", "Color", Kind::Color),
+            f("discord_id", "ID de usuario de Discord (para reconocer sus mensajes y comandos)", Kind::Text),
             h("is_owner", "Titular", Kind::Bool),
             f("notes", "Notas", Kind::LongText),
         ],

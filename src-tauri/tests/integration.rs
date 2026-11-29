@@ -455,14 +455,7 @@ fn tool_call(id: &str, name: &str, args: Value) -> String {
 async fn agent_loop_runs_tools_and_summarizes() {
     use mister_commissions_lib::{agent, commands::AppState};
     let c = setup();
-    let st = AppState {
-        db: std::sync::Mutex::new(Some(c)),
-        dir: std::env::temp_dir(),
-        init_error: std::sync::Mutex::new(None),
-        model: std::sync::Mutex::new(None),
-        agent_busy: Default::default(),
-        inbox_busy: Default::default(),
-    };
+    let st = AppState::new(Some(c), std::env::temp_dir(), None);
     let (base, hits) = mock(vec![
         (200, tool_call("c1", "find_client", json!({"query": "Kai"}))),
         (200, tool_call("c2", "create_client", json!({"name": "Kai", "discord": "@kai"}))),
@@ -472,7 +465,7 @@ async fn agent_loop_runs_tools_and_summarizes() {
     ])
     .await;
     let client = fast(&base);
-    let r = agent::run(&st, &client, agent::RunInput { text: "Kai quiere un lyric video de 3 min para el 20 de diciembre por 80 USD".into(), image: None, source: "chat".into(), inbox_id: None }).await.unwrap();
+    let r = agent::run(&st, &client, agent::RunInput { text: "Kai quiere un lyric video de 3 min para el 20 de diciembre por 80 USD".into(), image: None, source: "chat".into(), inbox_id: None, context: None }).await.unwrap();
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 5);
     assert_eq!(r["run"]["status"], "done");
     assert!(r["run"]["summary"].as_str().unwrap().contains("Kai"));
@@ -487,5 +480,42 @@ async fn agent_loop_runs_tools_and_summarizes() {
     drop(g);
     // Una segunda ejecución mientras otra corre se rechaza.
     st.agent_busy.store(true, std::sync::atomic::Ordering::SeqCst);
-    assert!(agent::run(&st, &client, agent::RunInput { text: "x".into(), image: None, source: "chat".into(), inbox_id: None }).await.is_err());
+    assert!(agent::run(&st, &client, agent::RunInput { text: "x".into(), image: None, source: "chat".into(), inbox_id: None, context: None }).await.is_err());
+}
+
+#[tokio::test]
+async fn discord_rest_sync_respects_rate_limit_and_roles() {
+    use mister_commissions_lib::{bot, discord, settings, state::AppState, tickets};
+    let st = AppState::new(Some(setup()), std::env::temp_dir(), None);
+    {
+        let c = st.conn().unwrap();
+        settings::set_internal(&c, "discord_guild", &json!("111111111111111111")).unwrap();
+        settings::set_internal(&c, "discord_team_roles", &json!(["999999999999999999"])).unwrap();
+        let cfg = tickets::Cfg::load(&c);
+        tickets::upsert(&c, &cfg, &tickets::Chan { id: "500".into(), name: "ticket-0007".into(), ..Default::default() }).unwrap();
+    }
+    let page = json!([
+        {"id": "11", "type": 0, "channel_id": "500", "content": "Te paso las ilustraciones", "timestamp": "2026-11-28T10:05:00.000+00:00", "author": {"id": "8", "username": "luna"},
+         "attachments": [{"filename": "capa1.png", "url": "https://cdn.discordapp.com/x/capa1.png"}]},
+        {"id": "10", "type": 0, "channel_id": "500", "content": "Hola Luna, ¿qué necesitas?", "timestamp": "2026-11-28T10:00:00.000+00:00", "author": {"id": "7", "username": "hyun"}}
+    ]);
+    let (base, hits) = mock(vec![
+        (429, r#"{"message":"rate limited","retry_after":0.05}"#.into()),
+        (200, page.to_string()),
+        (200, r#"{"roles":["999999999999999999"]}"#.into()),
+        (404, r#"{"message":"Unknown Member"}"#.into()),
+    ])
+    .await;
+    let ctx = bot::Ctx::new(discord::Rest::new(&base, "token-de-prueba").unwrap());
+    let n = bot::sync_channel(&st, &ctx, "500", true).await.unwrap();
+    assert_eq!((n, hits.load(std::sync::atomic::Ordering::SeqCst)), (2, 4));
+    let c = st.conn().unwrap();
+    let roles: Vec<String> = c.prepare("SELECT role FROM discord_messages ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+    assert_eq!(roles, vec!["team", "client"]);
+    let (cursor, opener): (i64, String) = c.query_row("SELECT last_message_id, opener_handle FROM discord_tickets", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!((cursor, opener.as_str()), (11, "luna"));
+    let t = tickets::ticket_id(&c, "500").unwrap();
+    let iid = tickets::enqueue(&c, t).unwrap().unwrap();
+    let content: String = c.query_row("SELECT content FROM inbox WHERE id = ?", [iid], |r| r.get(0)).unwrap();
+    assert!(content.contains("capa1.png") && content.contains("hyun (equipo)") && content.contains("luna (cliente)"), "{content}");
 }

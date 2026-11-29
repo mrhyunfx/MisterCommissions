@@ -4,35 +4,55 @@ version = "1.0.0"
 description = "MisterCommissions — Commission Management Studio"
 edition = "2021"
 rust-version = "1.82"
+default-run = "mister-commissions"
 
 [lib]
 name = "mister_commissions_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "mister-commissions"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "mc-server"
+path = "src/bin/mc_server.rs"
+required-features = ["server"]
+
+[features]
+default = ["desktop"]
+# Aplicación de escritorio (Tauri). El servidor para VPS se compila sin ella: --no-default-features --features server
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-updater", "dep:tauri-plugin-process", "dep:tauri-plugin-notification", "dep:tauri-plugin-dialog", "dep:tauri-plugin-opener", "dep:keyring"]
+server = ["dep:axum"]
+
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = [], optional = true }
 
 [dependencies]
-tauri = { version = "2", features = ["protocol-asset"] }
-tauri-plugin-updater = "2"
-tauri-plugin-process = "2"
-tauri-plugin-notification = "2"
-tauri-plugin-dialog = "2"
-tauri-plugin-opener = "2"
+tauri = { version = "2", features = ["protocol-asset"], optional = true }
+tauri-plugin-updater = { version = "2", optional = true }
+tauri-plugin-process = { version = "2", optional = true }
+tauri-plugin-notification = { version = "2", optional = true }
+tauri-plugin-dialog = { version = "2", optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled", "backup"] }
 rust_decimal = { version = "1", features = ["serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-tokio = { version = "1", features = ["time", "macros", "rt", "net", "io-util"] }
+tokio = { version = "1", features = ["time", "macros", "rt", "rt-multi-thread", "net", "io-util", "sync", "signal"] }
+twilight-gateway = { version = "0.16", default-features = false, features = ["rustls-webpki-roots", "rustls-ring", "zlib-stock"] }
+axum = { version = "0.8", optional = true }
 sha2 = "0.10"
+futures-util = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-keyring = { version = "3", features = ["windows-native"] }
+keyring = { version = "3", features = ["windows-native"], optional = true }
 
 [target.'cfg(not(windows))'.dependencies]
-keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

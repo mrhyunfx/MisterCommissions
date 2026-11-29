@@ -6,15 +6,35 @@ const SERVICE: &str = "MisterCommissions";
 pub const OPENROUTER: &str = "openrouter_api_key";
 pub const DISCORD: &str = "discord_bot_token";
 
+pub const SERVER_TOKEN: &str = "server_token";
+
+/// En el servidor (Docker) no hay almacén de credenciales: las claves llegan por variables de entorno
+/// MC_SECRET_<USUARIO>, p. ej. MC_SECRET_DISCORD_BOT_TOKEN y MC_SECRET_OPENROUTER_API_KEY.
+fn env(user: &str) -> Option<String> {
+    std::env::var(format!("MC_SECRET_{}", user.to_uppercase())).ok().filter(|s| !s.trim().is_empty())
+}
+
+#[cfg(feature = "desktop")]
 fn entry(user: &str) -> R<keyring::Entry> {
     Ok(keyring::Entry::new(SERVICE, user)?)
 }
 
 pub fn get_named(user: &str) -> R<Option<String>> {
-    match entry(user)?.get_password() {
-        Ok(p) => Ok(Some(p)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(e.into()),
+    if let Some(v) = env(user) {
+        return Ok(Some(v));
+    }
+    #[cfg(feature = "desktop")]
+    {
+        match entry(user)?.get_password() {
+            Ok(p) => Ok(Some(p)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = SERVICE;
+        Ok(None)
     }
 }
 
@@ -23,15 +43,28 @@ pub fn set_named(user: &str, key: &str) -> R<()> {
     if key.len() < 20 || key.len() > 300 || !key.chars().all(|c| c.is_ascii_graphic()) {
         return err("La clave no tiene un formato válido.");
     }
-    entry(user)?.set_password(key)?;
-    Ok(())
+    #[cfg(feature = "desktop")]
+    {
+        entry(user)?.set_password(key)?;
+        Ok(())
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        let _ = (user, key);
+        err("En el servidor las claves se configuran con variables de entorno (MC_SECRET_…).")
+    }
 }
 
 pub fn clear_named(user: &str) -> R<()> {
-    match entry(user)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.into()),
+    #[cfg(feature = "desktop")]
+    {
+        match entry(user)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.into()),
+        }
     }
+    #[cfg(not(feature = "desktop"))]
+    err(format!("En el servidor «{user}» se configura con variables de entorno."))
 }
 
 pub fn get() -> R<Option<String>> {

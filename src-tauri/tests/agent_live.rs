@@ -8,18 +8,11 @@ fn state() -> AppState {
     fx::record(&c, rust_decimal::Decimal::new(195, 1), "manual", Some("prueba"), "2026-11-27").unwrap();
     c.execute("UPDATE members SET name = 'Hyun', skills = '[\"animación 2D\",\"edición\",\"lyric video\"]' WHERE is_owner = 1", []).unwrap();
     c.execute("UPDATE members SET name = 'Rex', skills = '[\"3D\",\"Minecraft\",\"cinemática\",\"render\"]' WHERE is_owner = 0", []).unwrap();
-    AppState {
-        db: std::sync::Mutex::new(Some(c)),
-        dir: std::env::temp_dir(),
-        init_error: std::sync::Mutex::new(None),
-        model: std::sync::Mutex::new(None),
-        agent_busy: Default::default(),
-        inbox_busy: Default::default(),
-    }
+    AppState::new(Some(c), std::env::temp_dir(), None)
 }
 
 async fn step(st: &AppState, client: &ai::Client, source: &str, text: &str) -> Value {
-    let r = agent::run(st, client, agent::RunInput { text: text.into(), image: None, source: source.into(), inbox_id: None }).await.unwrap();
+    let r = agent::run(st, client, agent::RunInput { text: text.into(), image: None, source: source.into(), inbox_id: None, context: None }).await.unwrap();
     println!("\n══ [{source}] {}", text.lines().next().unwrap_or(""));
     for a in r["actions"].as_array().unwrap() {
         let res = a["result"].to_string();

@@ -8,6 +8,8 @@
   import Modal from "../components/Modal.svelte";
   import EntityForm from "../components/EntityForm.svelte";
   import ListInput from "../components/ListInput.svelte";
+  import DiscordSettings from "../components/DiscordSettings.svelte";
+  import ServerSettings from "../components/ServerSettings.svelte";
 
   let tab = $state<string>(app.pageArgs.tab ?? "general");
   let backups: Row[] = $state([]);
@@ -21,9 +23,6 @@
   let members: Row[] = $state([]);
   let avail: Row[] = $state([]);
   let availModal = $state(false);
-  let discord: any = $state(null);
-  let dtoken = $state("");
-  let channels = $state<string[]>([]);
 
   $effect(() => {
     app.version;
@@ -33,7 +32,6 @@
       api.list("members", { limit: 50 }).then((p) => (members = p.rows.map((m) => ({ ...m, weekday_hours: [...(m.weekday_hours ?? [0, 0, 0, 0, 0, 0, 0])] }))));
       api.list("availability", { limit: 100 }).then((p) => (avail = p.rows));
     }
-    if (tab === "integrations") api.call<any>("discord_status").then((d) => { discord = d; channels = [...d.channels]; });
     if (tab === "updates" && !releases.length && !relError) api.call("releases_history").then((r) => (releases = r)).catch((e) => (relError = String(e)));
   });
 
@@ -51,7 +49,7 @@
   }
   async function saveMember(m: Row) {
     const weekday_hours = m.weekday_hours.map((h: any) => Math.max(0, Math.min(24, Number(h) || 0)));
-    await run(api.save("members", { id: m.id, name: m.name, skills: m.skills, color: m.color, max_week_hours: m.max_week_hours || null, weekday_hours }), "Integrante guardado");
+    await run(api.save("members", { id: m.id, name: m.name, skills: m.skills, color: m.color, discord_id: m.discord_id?.trim() || null, max_week_hours: m.max_week_hours || null, weekday_hours }), "Integrante guardado");
     bump();
   }
   async function addMember() {
@@ -63,10 +61,6 @@
       await run(api.del("members", m.id));
       bump();
     }
-  }
-  async function pollDiscord() {
-    const r: any = await run(api.call("discord_poll"));
-    if (r) toast(r.errors.length ? r.errors.join(" · ") : `${r.added} conversación(es) nueva(s)`, r.errors.length ? "error" : "ok");
   }
   async function checkModel() {
     check = await run(api.call("ai_check"));
@@ -108,7 +102,7 @@
     }
   }
   const DAYS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
-  const SECTIONS: [string, string, string][] = [["general", "General", "settings"], ["schedule", "Equipo y horarios", "users"], ["categories", "Categorías", "layers"], ["ai", "Inteligencia artificial", "sparkles"], ["integrations", "Integraciones", "link"], ["data", "Datos y copias", "archive"], ["updates", "Actualizaciones", "refresh"]];
+  const SECTIONS: [string, string, string][] = [["general", "General", "settings"], ["schedule", "Equipo y horarios", "users"], ["categories", "Categorías", "layers"], ["ai", "Inteligencia artificial", "sparkles"], ["integrations", "Discord y servidor", "link"], ["data", "Datos y copias", "archive"], ["updates", "Actualizaciones", "refresh"]];
   const EXPORTS = ["commissions", "clients", "payments", "refunds", "expenses", "time_entries", "quotes", "services", "calendar_events", "categories", "exchange_rates", "activity"];
 </script>
 
@@ -140,6 +134,7 @@
         <div class="card col" style="margin-bottom: 10px">
           <div class="row"><input type="color" class="sw" bind:value={m.color} /><input class="input" style="max-width: 260px" bind:value={m.name} />{#if m.is_owner}<span class="chip blue">Titular</span>{/if}<span class="grow"></span>
             {#if !m.is_owner}<button class="icon-btn danger" title="Quitar integrante" onclick={() => removeMember(m)}><Icon name="trash" size={14} /></button>{/if}</div>
+          <label class="field" style="max-width: 360px"><span>ID de usuario de Discord (reconoce sus mensajes y le permite usar los comandos)</span><input class="input mono" bind:value={m.discord_id} placeholder="Clic derecho en el usuario › Copiar ID" /></label>
           <label class="field"><span>Habilidades y especialidades</span><ListInput bind:value={m.skills} placeholder="animación 2D, 3D, Minecraft, render, edición… y Enter" /></label>
           <div class="days">{#each DAYS as d, i}<label class="field"><span>{d}</span><input class="input num" inputmode="decimal" bind:value={m.weekday_hours[i]} /></label>{/each}</div>
           <div class="row"><label class="field" style="max-width: 200px"><span>Máximo por semana (h)</span><input class="input num" bind:value={m.max_week_hours} placeholder="suma de los días" /></label><span class="grow"></span>
@@ -202,19 +197,8 @@
         <p class="tiny muted">Las solicitudes usan JSON Schema estricto (CommissionExtractionV1) con <span class="mono">provider.require_parameters</span>, respuestas limitadas, caché local de resultados idénticos y sin peticiones en segundo plano.</p>
       </div>
     {:else if tab === "integrations"}
-      <div class="card col">
-        <h3 style="margin: 0">Discord (bot oficial)</h3>
-        <p class="small muted" style="margin: 0">Los mensajes de los canales elegidos llegan solos al Inbox y el agente los organiza. Usa un bot creado en el <button class="lnk" onclick={() => run(api.call("open_url", { url: "https://discord.com/developers/applications" }))}>Discord Developer Portal</button> con el intent <b>Message Content</b> activado, invitado a tu servidor con permiso para leer el historial. Nunca uses tu token personal.</p>
-        {#if discord}
-          {#if discord.has_token}<div class="row"><span class="chip green"><Icon name="shield" size={12} />Token del bot guardado</span><button class="btn sm danger" onclick={async () => { await run(api.call("discord_clear_token"), "Token eliminado"); bump(); }}>Eliminar</button></div>{/if}
-          <div class="row"><input class="input" type="password" autocomplete="off" placeholder="Token del bot" bind:value={dtoken} /><button class="btn primary" disabled={!dtoken.trim()} onclick={async () => { if ((await run(api.call("discord_set_token", { token: dtoken }), "Token guardado en el almacén seguro")) !== undefined) { dtoken = ""; bump(); } }}>Guardar</button></div>
-          <label class="field"><span>IDs de los canales a leer (clic derecho en el canal › Copiar ID)</span><ListInput bind:value={channels} placeholder="123456789012345678 y Enter" /></label>
-          <div class="row wrap"><button class="btn" onclick={() => set("discord_channels", channels, "Canales guardados")}>Guardar canales</button>
-            <label class="check"><input type="checkbox" class="toggle" checked={discord.enabled} onchange={(e) => set("discord_enabled", e.currentTarget.checked)} />Revisar cada 3 minutos mientras la app está abierta</label>
-            <button class="btn" disabled={!discord.has_token} onclick={pollDiscord}><Icon name="refresh" size={13} />Revisar ahora</button></div>
-          <p class="tiny muted" style="margin: 0">La primera revisión solo marca el punto de partida (no importa el historial antiguo). Leer Discord no gasta tokens; la IA solo se usa cuando llegan mensajes nuevos.</p>
-        {/if}
-      </div>
+      <DiscordSettings />
+      <ServerSettings />
       <div class="card col" style="margin-top: 12px">
         <h3 style="margin: 0">VGen, Gmail y Google Calendar</h3>
         <p class="small muted" style="margin: 0">VGen no ofrece una API pública autorizada, y Gmail/Google Calendar requieren una app OAuth propia en Google Cloud. Mientras tanto, pega solicitudes y correos en el Inbox (o importa archivos .eml/.txt) y exporta tu calendario en ICS desde Calendario.</p>

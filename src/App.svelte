@@ -22,12 +22,14 @@
   import Archive from "./lib/pages/Archive.svelte";
   import Settings from "./lib/pages/Settings.svelte";
   import Inbox from "./lib/pages/Inbox.svelte";
+  import Discord from "./lib/pages/Discord.svelte";
   import AgentBar from "./lib/components/AgentBar.svelte";
   import AgentPanel from "./lib/components/AgentPanel.svelte";
   import { agent, startAgentEvents } from "./lib/agent.svelte";
 
   const NAV: { id: PageId; label: string; icon: string }[] = [
     { id: "inbox", label: "Inbox", icon: "inbox" },
+    { id: "discord", label: "Discord", icon: "send" },
     { id: "dashboard", label: "Dashboard", icon: "dashboard" },
     { id: "commissions", label: "Comisiones", icon: "briefcase" },
     { id: "clients", label: "Clientes", icon: "users" },
@@ -200,6 +202,7 @@
         {#key app.page}
           <div class="page fade-in">
             {#if app.page === "inbox"}<Inbox />
+            {:else if app.page === "discord"}<Discord />
             {:else if app.page === "dashboard"}<Dashboard />
             {:else if app.page === "commissions"}<Commissions />
             {:else if app.page === "clients"}<Clients />
