@@ -88,7 +88,14 @@ async fn live_scenarios() {
 #[test]
 #[ignore]
 fn migrate_copy() {
-    let p = std::path::PathBuf::from(std::env::var("MC_MIGRATE_DB").expect("MC_MIGRATE_DB"));
+    // Siempre sobre una COPIA en una carpeta temporal: nunca se toca el archivo original.
+    let orig = std::path::PathBuf::from(std::env::var("MC_MIGRATE_DB").expect("MC_MIGRATE_DB"));
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("copia.db");
+    {
+        let src = rusqlite::Connection::open_with_flags(&orig, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        src.backup(rusqlite::DatabaseName::Main, &p, None).unwrap();
+    }
     let before: i64 = rusqlite::Connection::open(&p).unwrap().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     let c = db::open(&p, &p.parent().unwrap().join("backups")).unwrap();
     let after = db::version(&c).unwrap();

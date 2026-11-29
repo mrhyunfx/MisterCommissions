@@ -47,6 +47,8 @@ pub struct Summary {
 }
 
 pub const FIN_STATUS: &[(&str, &str)] = &[
+    ("no_record", "Sin pagos registrados"),
+    ("unverified", "Pago sin verificar"),
     ("unpaid", "Sin pagar"),
     ("deposit", "Anticipo recibido"),
     ("partial", "Pago parcial"),
@@ -98,6 +100,12 @@ pub fn summarize(price: Option<Decimal>, ccy: Ccy, cancelled: bool, pays: &[Pay]
         "paid"
     } else if paid > Decimal::ZERO {
         if confirmed_kinds.iter().all(|k| *k == "deposit") { "deposit" } else { "partial" }
+    } else if unconfirmed > Decimal::ZERO {
+        // El cliente dice haber pagado, pero nadie lo ha verificado: no es «sin pagar» ni «pagado».
+        "unverified"
+    } else if pays.is_empty() && refunds.is_empty() {
+        // Ausencia de información ≠ impago.
+        "no_record"
     } else {
         "unpaid"
     };
@@ -429,7 +437,7 @@ mod tests {
     #[test]
     fn statuses_and_balance() {
         let s = summarize(Some(d("200")), Ccy::USD, false, &[], &[]).unwrap();
-        assert_eq!((s.status, s.balance), ("unpaid", d("200")));
+        assert_eq!((s.status, s.balance), ("no_record", d("200")));
 
         let s = summarize(Some(d("200")), Ccy::USD, false, &[pay("deposit", "100", "94.49", Ccy::USD, None, true)], &[]).unwrap();
         assert_eq!((s.status, s.balance, s.fees), ("deposit", d("100"), d("5.51")));
@@ -452,7 +460,7 @@ mod tests {
     #[test]
     fn unconfirmed_is_not_received() {
         let s = summarize(Some(d("100")), Ccy::USD, false, &[pay("payment", "100", "95", Ccy::USD, None, false)], &[]).unwrap();
-        assert_eq!((s.status, s.paid, s.unconfirmed, s.balance), ("unpaid", d("0"), d("100"), d("100")));
+        assert_eq!((s.status, s.paid, s.unconfirmed, s.balance), ("unverified", d("0"), d("100"), d("100")));
     }
 
     #[test]

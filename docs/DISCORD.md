@@ -90,6 +90,38 @@ El equipo marca el estado de cada comisión con un emoji en el nombre del canal.
 - Las activas se procesan antes que las finalizadas cuando hay cola.
 - Las reglas de nombre (`ticket-*`, `closed-*`) ignoran los emojis de estado.
 
+### Procesamiento por fases (desde v1.6)
+
+Cada ticket pasa por fases con estado real y guardado en la base, así que se puede reanudar:
+
+| Estado | Significado |
+|---|---|
+| Pendiente | Hay mensajes nuevos esperando el lote |
+| Recuperando mensajes / Analizando conversación / Extrayendo información | Gemini lee la conversación por bloques |
+| Preparando acciones / Generando tareas / Organizando calendario / Verificando resultados | Rust ejecuta y comprueba |
+| Procesado correctamente | Todo aplicado y verificado |
+| Procesamiento parcial | Alguna operación falló; lo hecho se conserva |
+| En espera de cuota | Se reanuda solo cuando se restablece la cuota |
+| Error recuperable | Se reintenta con espera creciente |
+| Requiere intervención | Hay cambios que esperan tu aprobación o errores repetidos |
+
+Cómo trabaja:
+
+1. **Gemini solo interpreta.** Lee la conversación en bloques de hasta 400 mensajes (≈60 000 caracteres) y devuelve un análisis estructurado (`TicketAnalysisV2`). En el análisis, cada dato lleva su certeza (confirmado, inferido, sugerido o desconocido) y los ids de los mensajes que lo sustentan.
+2. **El análisis se acumula bloque a bloque** y se guarda tras cada uno. Un ticket de 637 mensajes cuesta 2 solicitudes; uno de 3 000, unas 8; un mensaje nuevo, 1.
+3. **Rust ejecuta todo en una transacción.** Valida los datos, identifica al cliente por su ID de Discord y la comisión por su canal, compara con lo existente y aplica un plan, con una clave de idempotencia por operación (nunca se repite ni se duplica).
+4. Los cambios de precio o de fecha acordados quedan **para tu aprobación**.
+5. Los pagos mencionados siempre se registran como **sin verificar**.
+6. Si un canal no es un encargo (panel de apertura, reglas, varios clientes distintos), se **archiva** sin borrar sus mensajes.
+
+Botones de cada ticket en la vista Discord:
+
+- **Reanudar** retoma lo interrumpido.
+- **Reconciliar** vuelve a aplicar lo extraído sin usar la IA.
+- **Reprocesar** analiza todo de nuevo.
+- **Acciones realizadas** muestra lo que se ejecutó.
+- **Detalles** muestra cada dato con su evidencia.
+
 ## 4. Comandos slash (solo equipo)
 
 `/resumen`, `/pendientes`, `/hoy`, `/semana`, `/comision [folio]`, `/pagos`, `/disponibilidad` y `/sincronizar`.

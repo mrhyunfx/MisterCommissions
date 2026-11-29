@@ -2,7 +2,6 @@
 //! REST oficial para historial, comandos slash y avisos. Corre en la app de escritorio o en el servidor (VPS).
 //! Flujo: evento → caché local (SQLite) → lote por ticket con debounce → bandeja → agente GLM con herramientas.
 //! Nunca responde a clientes por su cuenta: solo publica el aviso de IA y escribe en el canal administrativo.
-use crate::agent_cmds::spawn_inbox;
 use crate::discord::{self, Rest};
 use crate::error::*;
 use crate::state::AppState;
@@ -812,37 +811,21 @@ async fn processor(st: Arc<AppState>, ctx: Arc<Ctx>) {
     }
 }
 
-fn minutes_ago(m: i64) -> String {
-    (chrono::Local::now().naive_local() - chrono::Duration::minutes(m)).format("%Y-%m-%dT%H:%M:%S").to_string()
-}
-
 pub async fn tick(st: &Arc<AppState>, ctx: &Ctx) -> R<()> {
-    let (cfg, due, notices) = {
+    let (cfg, notices) = {
         let c = st.conn()?;
         let cfg = Cfg::load(&c);
-        // Reintentos controlados: un lote con error se reintenta como máximo 2 veces, con 10 minutos de espera.
-        let old = minutes_ago(10);
-        c.execute("UPDATE discord_tickets SET retries = retries + 1 WHERE retries < 2 AND inbox_id IN (SELECT id FROM inbox WHERE status = 'error' AND updated_at <= ?)", [&old])?;
-        c.execute(
-            "UPDATE inbox SET status = 'pending', updated_at = ? WHERE status = 'error' AND updated_at <= ? AND id IN (SELECT inbox_id FROM discord_tickets WHERE retries BETWEEN 1 AND 2 AND inbox_id IS NOT NULL)",
-            params![schema::now(), old],
-        )?;
-        let due = tickets::due(&c)?;
-        let room = (cfg.max_runs_day - tickets::runs_today(&c)?).max(0) as usize;
-        if due.len() > room {
-            log(st, format!("límite diario de lotes de Discord alcanzado ({}); el resto espera a mañana", cfg.max_runs_day));
-        }
-        let due: Vec<i64> = due.into_iter().take(room).collect();
         let mut notices = Vec::new();
         if cfg.notice && !cfg.notice_text.trim().is_empty() {
-            for t in &due {
-                let ch: Option<String> = c.query_row("SELECT channel_id FROM discord_tickets WHERE id = ? AND status = 'open' AND notice_sent = 0 AND COALESCE(channel_status, '') NOT IN ('finished', 'delivered')", [t], |r| r.get(0)).optional()?;
-                notices.extend(ch.map(|ch| (*t, ch)));
-            }
+            // Aviso de privacidad antes de que la IA lea el ticket por primera vez (un solo mensaje por ticket).
+            let mut q = c.prepare(
+                "SELECT id, channel_id FROM discord_tickets WHERE status = 'open' AND notice_sent = 0 AND pending > 0 AND COALESCE(due_at, '') <= ?
+                 AND COALESCE(channel_status, '') NOT IN ('finished', 'delivered') LIMIT 10",
+            )?;
+            notices = q.query_map([schema::now()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?.collect::<Result<_, _>>()?;
         }
-        (cfg, due, notices)
+        (cfg, notices)
     };
-    // Aviso de privacidad antes de que la IA lea el ticket por primera vez (un solo mensaje por ticket).
     for (t, ch) in notices {
         match ctx.rest.send(&ch, &cfg.notice_text).await {
             Ok(_) => {
@@ -851,20 +834,7 @@ pub async fn tick(st: &Arc<AppState>, ctx: &Ctx) -> R<()> {
             Err(e) => log(st, format!("aviso de IA en {ch}: {e}")),
         }
     }
-    if !due.is_empty() {
-        let c = st.conn()?;
-        let mut n = 0;
-        for t in due {
-            if tickets::enqueue(&c, t)?.is_some() {
-                n += 1;
-            }
-        }
-        drop(c);
-        if n > 0 {
-            spawn_inbox(st.clone());
-            st.notify("discord", 0);
-        }
-    }
+    crate::pipeline::spawn(st.clone());
     if !cfg.admin_channel.is_empty() {
         admin_posts(st, ctx, &cfg).await?;
     }
@@ -874,7 +844,10 @@ pub async fn tick(st: &Arc<AppState>, ctx: &Ctx) -> R<()> {
 /// Avisos del canal administrativo: cada uno tiene una clave y se publica una sola vez. Lo nuevo de cada vuelta
 /// se agrupa en un único mensaje para no inundar el canal.
 /// Categorías del mensaje agrupado del canal administrativo, en orden de aparición.
-pub const ALERT_GROUPS: &[&str] = &["🆕 Comisiones nuevas", "🔄 Cambios de estado", "⏰ Tickets sin respuesta", "⚠️ Riesgos de entrega", "🔔 Recordatorios"];
+pub const ALERT_GROUPS: &[&str] = &[
+    "🆕 Comisiones nuevas", "🔄 Cambios de estado", "⏰ Tickets sin respuesta", "⚠️ Riesgos de entrega", "🔔 Recordatorios",
+    "❌ Errores de procesamiento", "💳 Pagos por verificar", "✦ Cuota de Gemini",
+];
 
 pub fn admin_items(c: &Connection, cfg: &Cfg) -> R<Vec<(String, String)>> {
     let mut out: Vec<(String, String)> = Vec::new();
@@ -910,6 +883,23 @@ pub fn admin_items(c: &Connection, cfg: &Cfg) -> R<Vec<(String, String)>> {
     for r in q.query_map([schema::now()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
         let (id, title) = r?;
         out.push((format!("rem:{id}"), format!("4|{title}")));
+    }
+    let mut q = c.prepare("SELECT id, name, guild_id, channel_id, proc_state, COALESCE(proc_updated_at, ''), COALESCE(proc_error, '') FROM discord_tickets WHERE proc_state IN ('intervention', 'partial') AND status != 'deleted'")?;
+    for r in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?)))? {
+        let (id, name, g, ch, state, at, e) = r?;
+        out.push((format!("err:{id}:{at}"), format!("5|[#{name}]({}) · {}{}", discord::link(&g, &ch), crate::pipeline::label(&state), if e.is_empty() { String::new() } else { format!(": {}", discord::clip(&e, 120)) })));
+    }
+    let mut q = c.prepare(
+        "SELECT p.id, cm.code, p.gross, p.currency FROM payments p JOIN commissions cm ON cm.id = p.commission_id WHERE p.confirmed = 0 AND p.deleted_at IS NULL AND cm.deleted_at IS NULL",
+    )?;
+    for r in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))? {
+        let (id, code, amount, ccy) = r?;
+        out.push((format!("pay:{id}"), format!("6|{code} · {amount} {ccy} declarado, sin verificar")));
+    }
+    let rpd = settings::get(c, "ai_rpd").and_then(|v| v.as_f64()).unwrap_or(50.0) as i64;
+    let used = crate::commands::gemini_requests_today(c)?;
+    if used >= rpd {
+        out.push((format!("quota:{}", schema::today()), format!("7|Se usó la cuota diaria interna ({used}/{rpd}). Los tickets siguen guardándose y se procesan al restablecerse.")));
     }
     out.retain(|(k, _)| c.query_row("SELECT 1 FROM discord_posts WHERE key = ?", [k], |_| Ok(())).optional().ok().flatten().is_none());
     Ok(out)
@@ -958,6 +948,12 @@ pub fn daily_embed(c: &Connection) -> R<Value> {
     if !ask.is_empty() {
         fields.push(("❓ Pedir a clientes".into(), bullets(&ask, "")));
     }
+    let unanswered = tickets::view(c, 0.0)?.iter().filter(|t| t["unanswered"] == true).count();
+    if unanswered > 0 {
+        fields.push(("⏰ Clientes esperando respuesta".into(), format!("{unanswered} ticket(s)")));
+    }
+    let rpd = settings::get(c, "ai_rpd").and_then(|v| v.as_f64()).unwrap_or(50.0) as i64;
+    fields.push(("✦ Gemini".into(), format!("{} de {rpd} solicitudes usadas hoy · {} tickets en cola", crate::commands::gemini_requests_today(c)?, crate::pipeline::queued(c)?)));
     let f = &b["finance"];
     fields.push(("💰 Por cobrar".into(), format!("{} {} (sin verificar: {})", f["to_collect"].as_str().unwrap_or("0"), f["currency"].as_str().unwrap_or(""), f["unverified"].as_str().unwrap_or("0"))));
     Ok(discord::embed(&format!("📋 Resumen diario · {today}"), b["next_action"].as_str().map(|n| format!("➡️ **Siguiente acción:** {n}")).as_deref().unwrap_or(""), &fields, discord::COLOR))

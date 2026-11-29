@@ -24,6 +24,7 @@
   import Inbox from "./lib/pages/Inbox.svelte";
   import Discord from "./lib/pages/Discord.svelte";
   import AgentBar from "./lib/components/AgentBar.svelte";
+  import GeminiMeter from "./lib/components/GeminiMeter.svelte";
   import AgentPanel from "./lib/components/AgentPanel.svelte";
   import { agent, startAgentEvents } from "./lib/agent.svelte";
 
@@ -188,6 +189,7 @@
             </div>
           {/each}
         </div>
+        <GeminiMeter />
         <div class="seg" title="Moneda de visualización">
           {#each ["MXN", "USD"] as c}
             <button class:on={app.settings.display_currency === c} onclick={() => setSetting("display_currency", c)}>{c}</button>

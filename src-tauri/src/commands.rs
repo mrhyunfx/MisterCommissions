@@ -514,14 +514,51 @@ pub fn gemini_requests_today(c: &Connection) -> R<i64> {
     Ok(c.query_row("SELECT COUNT(*) FROM ai_requests WHERE cached = 0 AND model LIKE 'gemini%' AND created_at >= ?", [format!("{}T00:00:00", schema::today())], |r| r.get(0))?)
 }
 
-/// Cliente listo para usar: proveedor y modelo verificados, modo «solo gratis», consentimiento de privacidad
-/// y límites de solicitudes. Toda llamada a la IA pasa por aquí.
+/// Para qué es la solicitud: la automatización (tickets, bandeja) usa como máximo su parte de la cuota diaria y
+/// el resto queda reservado a las instrucciones directas del equipo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Purpose {
+    Auto,
+    Direct,
+}
+
+/// Acciones registradas en ai_requests que cuentan como automatización.
+pub const AUTO_ACTIONS: &str = "('ticket', 'agent-auto')";
+
+pub fn auto_requests_today(c: &Connection) -> R<i64> {
+    Ok(c.query_row(
+        &format!("SELECT COUNT(*) FROM ai_requests WHERE cached = 0 AND model LIKE 'gemini%' AND action IN {AUTO_ACTIONS} AND created_at >= ?"),
+        [format!("{}T00:00:00", schema::today())],
+        |r| r.get(0),
+    )?)
+}
+
 pub async fn ai_ready(st: &AppState, force: bool) -> R<ai::Client> {
-    let (p, model, free_only, ack, rpm, rpd, used) = {
+    ai_ready_for(st, force, Purpose::Direct).await
+}
+
+/// Cliente listo para usar: proveedor y modelo verificados, modo «solo gratis», consentimiento de privacidad
+/// y límites de solicitudes (con reserva para el equipo). Toda llamada a la IA pasa por aquí.
+pub async fn ai_ready_for(st: &AppState, force: bool, purpose: Purpose) -> R<ai::Client> {
+    let (p, model, free_only, ack, rpm, rpd, used, auto_used, reserve) = {
         let c = st.conn()?;
         let p = provider(&c);
-        (p, ai_settings(&c).0, bool_setting(&c, "ai_free_only", true), bool_setting(&c, "ai_privacy_ack", false), num_setting(&c, "ai_rpm", 10.0) as u32, num_setting(&c, "ai_rpd", 200.0) as i64, gemini_requests_today(&c)?)
+        (
+            p,
+            ai_settings(&c).0,
+            bool_setting(&c, "ai_free_only", true),
+            bool_setting(&c, "ai_privacy_ack", false),
+            num_setting(&c, "ai_rpm", 5.0) as u32,
+            num_setting(&c, "ai_rpd", 50.0) as i64,
+            gemini_requests_today(&c)?,
+            auto_requests_today(&c)?,
+            num_setting(&c, "ai_reserve_pct", 30.0),
+        )
     };
+    let auto_cap = ((rpd as f64) * (100.0 - reserve) / 100.0).floor() as i64;
+    if p == ai::Provider::Gemini && purpose == Purpose::Auto && auto_used >= auto_cap && used < rpd {
+        return err(format!("[cuota-diaria] La automatización usó su parte de la cuota diaria ({auto_cap} de {rpd}); el {reserve:.0} % restante queda para vuestras instrucciones. Los tickets siguen guardándose y se procesan al restablecerse."));
+    }
     let key = key_for(p)?;
     let mut client = match p {
         ai::Provider::Gemini => {
@@ -531,7 +568,9 @@ pub async fn ai_ready(st: &AppState, force: bool) -> R<ai::Client> {
             if used >= rpd {
                 return err(format!("[cuota-diaria] Se alcanzó el límite diario configurado ({rpd} solicitudes a Gemini). Lo pendiente queda en cola hasta mañana."));
             }
-            let mut c = ai::Client::gemini(ai::GEMINI_BASE, &key)?;
+            // MC_GEMINI_BASE solo para pruebas con un servidor simulado.
+            let base = std::env::var("MC_GEMINI_BASE").unwrap_or_else(|_| ai::GEMINI_BASE.into());
+            let mut c = ai::Client::gemini(&base, &key)?;
             c.rpm = rpm;
             c
         }
@@ -544,6 +583,62 @@ pub async fn ai_ready(st: &AppState, force: bool) -> R<ai::Client> {
     client.model = info.id.clone();
     client.info = Some(info);
     Ok(client)
+}
+
+/// Monitor de cuota: solo datos reales registrados por MisterCommissions (ai_requests, centralizado en el servidor).
+/// No llama a Gemini. La cuota restante oficial de Google no se puede consultar con la API, así que se informa la
+/// cuota interna configurada y el consumo propio; el de otras apps del mismo proyecto es desconocido.
+pub fn ai_quota(st: St) -> R<Value> {
+    let c = st.conn()?;
+    let p = provider(&c);
+    let (model, _) = ai_settings(&c);
+    let resolved = st.model.lock().ok().and_then(|g| g.as_ref().map(|m| m.0.id.clone())).and_then(|id| id.split_once("=>").map(|x| x.1.to_string()));
+    let rpd = num_setting(&c, "ai_rpd", 50.0) as i64;
+    let rpm = num_setting(&c, "ai_rpm", 5.0) as i64;
+    let reserve = num_setting(&c, "ai_reserve_pct", 30.0);
+    let day = format!("{}T00:00:00", schema::today());
+    let gem = "cached = 0 AND model LIKE 'gemini%' AND created_at >= ?";
+    let (used, ok_n, tin, tout, tcached): (i64, i64, i64, i64, i64) = c.query_row(
+        &format!("SELECT COUNT(*), COALESCE(SUM(ok), 0), COALESCE(SUM(prompt_tokens), 0), COALESCE(SUM(completion_tokens), 0), COALESCE(SUM(cached_tokens), 0) FROM ai_requests WHERE {gem}"),
+        [&day],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    let auto_used = auto_requests_today(&c)?;
+    let minute_ago = (chrono::Local::now().naive_local() - chrono::Duration::seconds(60)).format("%Y-%m-%dT%H:%M:%S").to_string();
+    let (last_minute, oldest): (i64, Option<String>) = c.query_row(
+        "SELECT COUNT(*), MIN(created_at) FROM ai_requests WHERE cached = 0 AND model LIKE 'gemini%' AND created_at >= ?",
+        [&minute_ago],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let last_quota: Option<String> = c.query_row("SELECT MAX(created_at) FROM ai_requests WHERE ok = 0 AND error LIKE '[cuota%' AND created_at >= ?", [&day], |r| r.get(0))?;
+    let (spent, _) = ai::month_spent(&c)?;
+    let remaining = (rpd - used).max(0);
+    let has_key = has_ai_key(&c);
+    let ack = bool_setting(&c, "ai_privacy_ack", false);
+    let status = if !has_key {
+        "unavailable"
+    } else if p == ai::Provider::Gemini && !ack {
+        "paused"
+    } else if remaining == 0 || last_quota.as_deref().is_some_and(|q| q >= minute_ago.as_str()) {
+        "exhausted"
+    } else {
+        "ok"
+    };
+    let next_reset = ai::quota_retry_at("[cuota-diaria]");
+    let window_reset = oldest.as_deref().and_then(schema::parse_dt).filter(|_| last_minute >= rpm).map(|t| schema::fmt_dt(t + chrono::Duration::seconds(60)));
+    let inbox_q: i64 = c.query_row("SELECT COUNT(*) FROM inbox WHERE status = 'pending' AND deleted_at IS NULL", [], |r| r.get(0))?;
+    Ok(json!({
+        "provider": if p == ai::Provider::Gemini { "gemini" } else { "openrouter" }, "model": resolved.unwrap_or(model),
+        "free_only": bool_setting(&c, "ai_free_only", true), "status": status, "has_key": has_key, "privacy_ack": ack,
+        "internal": {"rpd": rpd, "rpm": rpm, "reserve_pct": reserve, "auto_cap": ((rpd as f64) * (100.0 - reserve) / 100.0).floor() as i64},
+        "used_today": used, "auto_used": auto_used, "direct_used": used - auto_used, "failed_today": used - ok_n, "remaining": remaining,
+        "pct_available": if rpd > 0 { (remaining as f64 * 100.0 / rpd as f64).round() as i64 } else { 0 },
+        "last_minute": last_minute, "tokens_in": tin, "tokens_out": tout, "tokens_cached": tcached,
+        "queue_tickets": crate::pipeline::queued(&c)?, "queue_inbox": inbox_q,
+        "active": st.pipeline_busy.load(std::sync::atomic::Ordering::SeqCst) || st.agent_busy.load(std::sync::atomic::Ordering::SeqCst) || st.inbox_busy.load(std::sync::atomic::Ordering::SeqCst),
+        "next_reset": next_reset, "window_reset": window_reset, "last_quota_error": last_quota, "month_cost": spent.round_dp(4).to_string(),
+        "official_note": "Google no ofrece una API para consultar la cuota restante: se muestra la cuota interna de MisterCommissions y su consumo registrado. El uso de otras apps con el mismo proyecto no se ve aquí.",
+    }))
 }
 
 pub fn ai_status(st: St) -> R<Value> {

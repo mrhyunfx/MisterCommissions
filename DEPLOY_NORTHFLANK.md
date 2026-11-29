@@ -88,7 +88,8 @@ El agente usa la **API oficial de Google Gemini** en su nivel gratuito (sin inte
 Protecciones que ya trae la app:
 
 - El modo **Exclusivamente gratuito** está activado por defecto. Solo admite modelos Flash-Lite de Gemini (o `:free` de OpenRouter) y bloquea cualquier modelo de pago antes de enviar nada.
-- Límites propios de **10 solicitudes por minuto y 200 por día**, editables en *Configuración › IA*, por debajo de la cuota gratuita.
+- Límites propios de **5 solicitudes por minuto y 50 por día**, editables en *Configuración › IA*. La automatización de tickets usa como máximo el 70 %; el 30 % queda reservado para vuestras instrucciones. Una sola solicitud a la vez.
+- Indicador permanente «✦ Gemini · N % disponible» en la barra superior. Muestra la cuota interna y el consumo real registrado (de ambos integrantes y de los procesos automáticos). Google no ofrece una API para consultar la cuota restante oficial.
 - Si la cuota se agota, los tickets y elementos de la bandeja quedan en una **cola persistente** (en la base). Se reintentan solos cuando Google la restablece (medianoche del Pacífico), sin duplicar clientes, comisiones ni tareas.
 - **Privacidad**: en el nivel gratuito Google puede usar el contenido para mejorar sus productos y revisores humanos pueden leerlo. Por eso:
   - el servidor **no envía nada** hasta que un integrante acepta esa política en *Configuración › IA* (desde un escritorio conectado);

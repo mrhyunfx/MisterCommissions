@@ -10,8 +10,8 @@ use serde_json::{json, Map, Value};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-async fn ready_client(st: &AppState) -> R<ai::Client> {
-    let client = crate::commands::ai_ready(st, false).await?;
+async fn ready_client(st: &AppState, purpose: crate::commands::Purpose) -> R<ai::Client> {
+    let client = crate::commands::ai_ready_for(st, false, purpose).await?;
     if !client.info.as_ref().is_some_and(|i| i.tools) {
         return err(format!("El modelo «{}» no admite herramientas (tool calling); el agente está desactivado. Elige otro modelo en Configuración › IA.", client.model));
     }
@@ -22,7 +22,7 @@ pub async fn agent_chat(st: St<'_>, text: String, image: Option<String>) -> R<Va
     if text.trim().is_empty() {
         return err("Escribe una instrucción.");
     }
-    let client = ready_client(&st).await?;
+    let client = ready_client(st, crate::commands::Purpose::Direct).await?;
     let r = agent::run(&st, &client, RunInput { text, image, source: "chat".into(), inbox_id: None, context: None }).await?;
     st.notify("run", r["run"]["id"].as_i64().unwrap_or(0));
     Ok(r)
@@ -150,7 +150,7 @@ pub fn spawn_inbox(st: Arc<AppState>) {
                 Err(_) => None,
             };
             let Some((id, content, image, source, context)) = next else { break };
-            let client = match ready_client(&st).await {
+            let client = match ready_client(&st, crate::commands::Purpose::Auto).await {
                 Ok(c) => c,
                 Err(e) => {
                     // Sin IA, sin consentimiento o sin cuota: los elementos quedan pendientes y se reintentan después.
@@ -191,6 +191,8 @@ pub fn spawn_inbox_ticker(st: Arc<AppState>) {
             if due > 0 && !st.inbox_busy.load(Ordering::SeqCst) {
                 spawn_inbox(st.clone());
             }
+            // Tickets de Discord: reanuda lo interrumpido (reinicio, cuota, errores temporales).
+            crate::pipeline::spawn(st.clone());
         }
     });
 }

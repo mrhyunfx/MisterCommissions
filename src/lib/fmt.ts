@@ -114,6 +114,8 @@ export const STATUS_COLOR: Record<string, string> = {
   cancelled: "red",
 };
 export const FIN_COLOR: Record<string, string> = {
+  no_record: "",
+  unverified: "amber",
   unpaid: "",
   deposit: "amber",
   partial: "blue",

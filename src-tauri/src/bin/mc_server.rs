@@ -70,10 +70,27 @@ async fn main() {
     agent_cmds::spawn_inbox_ticker(st.clone());
     let p = srv.clone();
     tokio::spawn(async move {
+        // Instancia pequeña (0.1 vCPU): solo se serializa la base si hubo cambios, y como mínimo cada 5 minutos
+        // (cubre escrituras internas que no avisan, como los avisos del canal administrativo).
+        let mut last = u64::MAX;
+        let mut idle = 0u32;
         loop {
             tokio::time::sleep(Duration::from_secs(15)).await;
-            if let Err(e) = p.persist().await {
-                eprintln!("guardar en {}: {e}", p.store.kind());
+            let now = p.st.changes.load(std::sync::atomic::Ordering::SeqCst);
+            idle += 1;
+            if now == last && idle < 20 {
+                continue;
+            }
+            let t = std::time::Instant::now();
+            match p.persist().await {
+                Ok(wrote) => {
+                    last = now;
+                    idle = 0;
+                    if wrote && t.elapsed() > Duration::from_secs(2) {
+                        eprintln!("guardado lento en {}: {:?}", p.store.kind(), t.elapsed());
+                    }
+                }
+                Err(e) => eprintln!("guardar en {}: {e}", p.store.kind()),
             }
         }
     });

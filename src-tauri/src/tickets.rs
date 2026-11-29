@@ -22,6 +22,8 @@ pub struct Cfg {
     pub closed: Vec<String>,
     pub ticket_bots: Vec<String>,
     pub debounce_min: i64,
+    /// Espera máxima: una conversación muy activa no pospone su procesamiento indefinidamente.
+    pub max_wait_min: i64,
     pub max_runs_day: i64,
     pub notice: bool,
     pub notice_text: String,
@@ -59,7 +61,8 @@ impl Cfg {
             exclude: list(rules.get("exclude").cloned()),
             closed: list(rules.get("closed").cloned()),
             ticket_bots: list(rules.get("bots").cloned()),
-            debounce_min: g("discord_debounce_min").and_then(|v| v.as_f64()).unwrap_or(10.0) as i64,
+            debounce_min: g("discord_debounce_min").and_then(|v| v.as_f64()).unwrap_or(1.0) as i64,
+            max_wait_min: g("discord_max_wait_min").and_then(|v| v.as_f64()).unwrap_or(10.0) as i64,
             max_runs_day: g("discord_max_runs_day").and_then(|v| v.as_f64()).unwrap_or(40.0) as i64,
             notice: g("discord_ai_notice").and_then(|v| v.as_bool()).unwrap_or(true),
             notice_text: settings::get_str(c, "discord_notice_text").unwrap_or_default(),
@@ -332,6 +335,22 @@ fn after_minutes(min: i64) -> String {
     (chrono::Local::now().naive_local() + chrono::Duration::minutes(min)).format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
+/// Agrupación: cada mensaje relevante aplaza el lote `debounce_min`, pero nunca más allá de `max_wait_min` desde
+/// el primer mensaje pendiente.
+pub fn schedule_batch(c: &Connection, cfg: &Cfg, ticket: i64) -> R<()> {
+    let now = schema::now();
+    c.execute("UPDATE discord_tickets SET first_pending_at = COALESCE(first_pending_at, ?) WHERE id = ?", params![now, ticket])?;
+    let first: String = c.query_row("SELECT first_pending_at FROM discord_tickets WHERE id = ?", [ticket], |r| r.get(0))?;
+    let cap = schema::parse_dt(&first).map(|t| (t + chrono::Duration::minutes(cfg.max_wait_min)).format("%Y-%m-%dT%H:%M:%S").to_string()).unwrap_or_else(|| now.clone());
+    let due = after_minutes(cfg.debounce_min).min(cap);
+    c.execute(
+        "UPDATE discord_tickets SET pending = pending + 1, due_at = ?, updated_at = ?,
+         proc_state = CASE WHEN proc_state IN ('processed','partial','intervention','waiting_client') THEN 'pending' ELSE proc_state END WHERE id = ?",
+        params![due, now, ticket],
+    )?;
+    Ok(())
+}
+
 pub fn push_change(c: &Connection, ticket: i64, text: &str) -> R<()> {
     let cur: String = c.query_row("SELECT changes FROM discord_tickets WHERE id = ?", [ticket], |r| r.get(0))?;
     let mut v: Vec<Value> = serde_json::from_str(&cur).unwrap_or_default();
@@ -412,6 +431,9 @@ pub fn store(c: &Connection, cfg: &Cfg, me: &str, ticket: i64, m: &Msg) -> R<boo
                 "UPDATE discord_tickets SET opener_id = ?, opener_name = ?, opener_handle = ? WHERE id = ? AND opener_id IS NULL",
                 params![m.author_id, m.author, m.handle, ticket],
             )?;
+            if let Some(av) = &m.avatar {
+                c.execute("UPDATE discord_tickets SET opener_avatar = ? WHERE id = ? AND opener_id = ?", params![av, ticket, m.author_id])?;
+            }
         }
         "team" => {
             c.execute("UPDATE discord_tickets SET last_team_at = MAX(COALESCE(last_team_at, ''), ?) WHERE id = ?", params![at, ticket])?;
@@ -423,7 +445,7 @@ pub fn store(c: &Connection, cfg: &Cfg, me: &str, ticket: i64, m: &Msg) -> R<boo
         _ => {}
     }
     if rel {
-        c.execute("UPDATE discord_tickets SET pending = pending + 1, due_at = ?, updated_at = ? WHERE id = ?", params![after_minutes(cfg.debounce_min), schema::now(), ticket])?;
+        schedule_batch(c, cfg, ticket)?;
     }
     Ok(rel)
 }
@@ -455,7 +477,7 @@ pub fn edit(c: &Connection, cfg: &Cfg, d: &Value) -> R<Option<i64>> {
     let Some(t) = ticket_id(c, &channel) else { return Ok(None) };
     push_change(c, t, &format!("Mensaje editado: {}", discord::clip(&content, 80)))?;
     if rel {
-        c.execute("UPDATE discord_tickets SET pending = pending + 1, due_at = ? WHERE id = ?", params![after_minutes(cfg.debounce_min), t])?;
+        schedule_batch(c, cfg, t)?;
     }
     Ok(Some(t))
 }
@@ -684,43 +706,41 @@ pub fn view(c: &Connection, unanswered_hours: f64) -> R<Vec<Value>> {
     let limit = (chrono::Local::now().naive_local() - chrono::Duration::minutes((unanswered_hours * 60.0) as i64)).format("%Y-%m-%dT%H:%M:%S").to_string();
     let mut st = c.prepare(
         "SELECT t.id, t.channel_id, t.guild_id, t.name, t.kind, t.status, t.client_id, cl.name, t.commission_id, cm.code, cm.title, cm.status,
-                t.opener_name, COALESCE(t.summary, i.summary), t.missing, t.problems, t.changes, t.waiting_on, t.last_client_at, t.last_team_at,
-                t.pending, t.due_at, i.status, i.run_id, t.updated_at, i.retry_at, t.channel_status,
-                (SELECT COUNT(*) FROM discord_messages m WHERE m.channel_id = t.channel_id AND m.deleted = 0) AS n
-         FROM discord_tickets t LEFT JOIN clients cl ON cl.id = t.client_id LEFT JOIN commissions cm ON cm.id = t.commission_id LEFT JOIN inbox i ON i.id = t.inbox_id
-         WHERE t.status != 'deleted' OR t.updated_at >= date('now', '-7 day')
-         ORDER BY COALESCE(t.last_client_at, t.updated_at) DESC LIMIT 300",
+                t.opener_name, t.summary, t.missing, t.problems, t.changes, t.waiting_on, t.last_client_at, t.last_team_at,
+                t.pending, t.due_at, t.proc_state, t.proc_run_id, t.updated_at, t.proc_retry_at, t.channel_status,
+                (SELECT COUNT(*) FROM discord_messages m WHERE m.channel_id = t.channel_id AND m.deleted = 0),
+                t.proc_error, t.analysis IS NOT NULL, t.opener_avatar, cl.avatar,
+                cm.price, cm.currency, cm.due_date, cat.name, mem.name, cm.priority, cm.materials, cm.progress,
+                (SELECT COUNT(*) FROM tasks k WHERE k.commission_id = cm.id AND k.done = 0), t.opener_id
+         FROM discord_tickets t LEFT JOIN clients cl ON cl.id = t.client_id LEFT JOIN commissions cm ON cm.id = t.commission_id
+         LEFT JOIN categories cat ON cat.id = cm.category_id LEFT JOIN members mem ON mem.id = cm.member_id
+         WHERE t.status NOT IN ('deleted') OR t.updated_at >= date('now', '-7 day')
+         ORDER BY COALESCE(t.last_client_at, t.updated_at) DESC LIMIT 400",
     )?;
     let rows = st.query_map([], |r| {
         let js = |i: usize| -> rusqlite::Result<Value> { Ok(serde_json::from_str(&r.get::<_, String>(i)?).unwrap_or(json!([]))) };
         let last_client: Option<String> = r.get(18)?;
         let last_team: Option<String> = r.get(19)?;
         let status: String = r.get(5)?;
-        let inbox: Option<String> = r.get(22)?;
-        let missing = js(14)?;
-        let problems = js(15)?;
-        let pending: i64 = r.get(20)?;
         let channel_status: Option<String> = r.get(26)?;
         let finished = is_done(channel_status.as_deref());
         let unanswered = status == "open" && !finished && last_client.as_ref().is_some_and(|lc| last_team.as_ref().is_none_or(|lt| lc > lt));
-        let retry: Option<String> = r.get(25)?;
-        let state = match inbox.as_deref() {
-            Some("pending") if retry.is_some() => "quota",
-            Some("pending" | "processing") => "processing",
-            Some("error") => "error",
-            _ if pending > 0 => "waiting",
-            _ if missing.as_array().is_some_and(|a| !a.is_empty()) => "needs_info",
-            Some(_) => "processed",
-            None => "new",
-        };
+        let state: String = r.get(22)?;
         Ok(json!({
             "id": r.get::<_, i64>(0)?, "channel_id": r.get::<_, String>(1)?, "guild_id": r.get::<_, String>(2)?, "name": r.get::<_, String>(3)?,
             "kind": r.get::<_, String>(4)?, "status": status, "client_id": r.get::<_, Option<i64>>(6)?, "client": r.get::<_, Option<String>>(7)?,
             "commission_id": r.get::<_, Option<i64>>(8)?, "commission_code": r.get::<_, Option<String>>(9)?, "commission_title": r.get::<_, Option<String>>(10)?,
             "commission_status": r.get::<_, Option<String>>(11)?, "opener": r.get::<_, Option<String>>(12)?, "summary": r.get::<_, Option<String>>(13)?,
-            "missing": missing, "problems": problems, "changes": js(16)?, "waiting_on": r.get::<_, Option<String>>(17)?,
-            "last_client_at": last_client, "last_team_at": last_team, "pending": pending, "due_at": r.get::<_, Option<String>>(21)?, "state": state,
-            "run_id": r.get::<_, Option<i64>>(23)?, "updated_at": r.get::<_, String>(24)?, "messages": r.get::<_, i64>(27)?, "retry_at": retry, "channel_status": channel_status, "finished": finished,
+            "missing": js(14)?, "problems": js(15)?, "changes": js(16)?, "waiting_on": r.get::<_, Option<String>>(17)?,
+            "last_client_at": last_client, "last_team_at": last_team, "pending": r.get::<_, i64>(20)?, "due_at": r.get::<_, Option<String>>(21)?,
+            "state": state, "state_label": crate::pipeline::label(&state), "run_id": r.get::<_, Option<i64>>(23)?, "updated_at": r.get::<_, String>(24)?,
+            "retry_at": r.get::<_, Option<String>>(25)?, "channel_status": channel_status, "finished": finished, "messages": r.get::<_, i64>(27)?,
+            "proc_error": r.get::<_, Option<String>>(28)?, "has_analysis": r.get::<_, bool>(29)?,
+            "avatar": r.get::<_, Option<String>>(30)?.or(r.get::<_, Option<String>>(31)?),
+            "price": r.get::<_, Option<String>>(32)?, "currency": r.get::<_, Option<String>>(33)?, "commission_due": r.get::<_, Option<String>>(34)?,
+            "category": r.get::<_, Option<String>>(35)?, "member": r.get::<_, Option<String>>(36)?, "priority": r.get::<_, Option<String>>(37)?,
+            "materials": r.get::<_, Option<String>>(38)?, "progress": r.get::<_, Option<i64>>(39)?, "open_tasks": r.get::<_, i64>(40)?,
+            "opener_id": r.get::<_, Option<String>>(41)?,
             "unanswered": unanswered, "unanswered_long": unanswered && last_client.as_deref().is_some_and(|lc| lc < limit.as_str()),
             "url": discord::link(&r.get::<_, String>(2)?, &r.get::<_, String>(1)?),
         }))

@@ -1042,7 +1042,7 @@ mod tests {
         let id = x["commission_id"].as_i64().unwrap();
         run(&c, "register_payment_claim", json!({"commission_id": id, "amount": "100", "currency": "USD", "method": "paypal", "evidence": "ya te pagué"}));
         let f = finance::commission_summary(&c, id).unwrap();
-        assert_eq!((f.status, money::s2(f.unconfirmed)), ("unpaid", "100.00".to_string()));
+        assert_eq!((f.status, money::s2(f.unconfirmed)), ("unverified", "100.00".to_string()));
         let p = run(&c, "get_pending_payments", json!({}));
         assert_eq!(p["items"][0]["unverified_claims"], "100.00");
         let before = row(&c, "commissions", id).unwrap()["due_date"].clone();

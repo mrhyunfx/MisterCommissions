@@ -114,6 +114,8 @@ pub struct Msg {
     pub handle: String,
     pub bot: bool,
     pub roles: Vec<String>,
+    /// URL del avatar (CDN de Discord), si tiene.
+    pub avatar: Option<String>,
     pub content: String,
     pub attachments: Vec<String>,
     pub at: String,
@@ -175,6 +177,7 @@ pub fn parse_msg(m: &Value) -> Option<Msg> {
         author: m["member"]["nick"].as_str().or(a["global_name"].as_str()).or(a["username"].as_str()).unwrap_or("?").into(),
         handle: a["username"].as_str().unwrap_or("").into(),
         bot: a["bot"] == true || m["webhook_id"].is_string(),
+        avatar: a["avatar"].as_str().zip(a["id"].as_str()).map(|(h, id)| format!("https://cdn.discordapp.com/avatars/{id}/{h}.png?size=64")),
         roles: m["member"]["roles"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(String::from)).collect(),
         content,
         attachments,

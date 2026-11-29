@@ -622,7 +622,38 @@ pub fn seed(conn: &Connection) -> R<()> {
         conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", params![k, v])?;
     }
     seed_members(conn)?;
-    seed_skills(conn)
+    seed_skills(conn)?;
+    defaults_v6(conn)
+}
+
+/// Una sola vez: límites iniciales de la cuota gratuita (5/min, 50/día), agrupación de Discord de 1 minuto y
+/// exclusión de canales que no son tickets (paneles, reglas, logs). Solo cambia lo que seguía en el valor anterior.
+fn defaults_v6(conn: &Connection) -> R<()> {
+    use crate::settings;
+    if settings::get(conn, "defaults_v6").is_some() {
+        return Ok(());
+    }
+    let num = |k: &str| settings::get(conn, k).and_then(|v| v.as_f64());
+    if num("ai_rpm") == Some(10.0) {
+        settings::set_internal(conn, "ai_rpm", &json!(5))?;
+    }
+    if num("ai_rpd") == Some(200.0) {
+        settings::set_internal(conn, "ai_rpd", &json!(50))?;
+    }
+    if num("discord_debounce_min") == Some(10.0) {
+        settings::set_internal(conn, "discord_debounce_min", &json!(1))?;
+    }
+    if let Some(mut rules) = settings::get(conn, "discord_rules") {
+        let mut ex: Vec<String> = rules["exclude"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        for p in ["*abrir*", "*open-ticket*", "*crear-ticket*", "*create-ticket*", "*panel*", "*reglas*", "*rules*", "*logs*", "transcript*"] {
+            if !ex.iter().any(|e| e == p) {
+                ex.push(p.into());
+            }
+        }
+        rules["exclude"] = json!(ex);
+        settings::set_internal(conn, "discord_rules", &rules)?;
+    }
+    settings::set_internal(conn, "defaults_v6", &json!(true))
 }
 
 /// Especialidades iniciales del equipo de dos (una sola vez; después se editan en Configuración › Equipo).

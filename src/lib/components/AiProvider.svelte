@@ -63,6 +63,8 @@
       <label class="field"><span>Máx. solicitudes por minuto</span><input class="input num" value={app.settings.ai_rpm} onchange={(e) => set("ai_rpm", Number(e.currentTarget.value))} /></label>
       <label class="field"><span>Máx. solicitudes por día</span><input class="input num" value={app.settings.ai_rpd} onchange={(e) => set("ai_rpd", Number(e.currentTarget.value))} /></label>
     </div>
+    <label class="field" style="max-width: 360px"><span>Reserva para vuestras instrucciones directas (%)</span><input class="input num" value={app.settings.ai_reserve_pct ?? 30} onchange={(e) => set("ai_reserve_pct", Number(e.currentTarget.value))} /></label>
+    <p class="tiny muted" style="margin: 0">La automatización de tickets usa como máximo el resto de la cuota diaria (70 % por defecto); vuestras instrucciones pueden usarla entera. Prioridad: tickets nuevos y cambios antes que el historial importado.</p>
     <p class="tiny muted" style="margin: 0"><b>auto</b> elige el Flash-Lite estable más reciente disponible para tu key (Tool Calling y respuestas estructuradas). Los límites locales quedan por debajo de la cuota gratuita de Google; al agotarse, los tickets y la bandeja esperan en cola y se reintentan solos.</p>
     {#if ai}<span class="small">Hoy: <b>{ai.gemini_today}</b> de {ai.rpd} solicitudes · {ai.queued} en cola{ai.retry_at ? ` · reintento ${dateTime(ai.retry_at)}` : ""}</span>{/if}
 

@@ -145,7 +145,7 @@
   <h4>3. Procesamiento y consumo</h4>
   <div class="row wrap">
     <label class="field" style="max-width: 190px"><span>Agrupar mensajes (min)</span><input class="input num" value={app.settings.discord_debounce_min} onchange={(e) => run(setSetting("discord_debounce_min", Number(e.currentTarget.value)))} /></label>
-    <label class="field" style="max-width: 190px"><span>Máx. lotes de IA por día</span><input class="input num" value={app.settings.discord_max_runs_day} onchange={(e) => run(setSetting("discord_max_runs_day", Number(e.currentTarget.value)))} /></label>
+    <label class="field" style="max-width: 190px"><span>Espera máxima (min)</span><input class="input num" value={app.settings.discord_max_wait_min ?? 10} onchange={(e) => run(setSetting("discord_max_wait_min", Number(e.currentTarget.value)))} /></label>
     <label class="field" style="max-width: 190px"><span>Hora del resumen diario</span><input class="input num" value={app.settings.discord_daily_hour} onchange={(e) => run(setSetting("discord_daily_hour", Math.round(Number(e.currentTarget.value))))} /></label>
     <label class="field" style="max-width: 210px"><span>Alerta sin respuesta tras (h)</span><input class="input num" value={app.settings.discord_unanswered_hours} onchange={(e) => run(setSetting("discord_unanswered_hours", Number(e.currentTarget.value)))} /></label>
   </div>

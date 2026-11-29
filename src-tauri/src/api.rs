@@ -43,7 +43,7 @@ const READS: &[&str] = &[
     "schema_get", "entity_list", "entity_get", "search", "client_duplicates", "dashboard", "finance_stats", "commission_finance", "paypal_calc",
     "fx_status", "fx_convert", "planner_overview", "calendar", "ics_text", "timer_running", "time_overlaps", "time_report", "quote_view", "settings_get",
     "backup_list", "export_csv_text", "export_json_text", "ai_status", "releases_history", "agent_status", "agent_run", "read_text_file",
-    "production_overview", "project_estimate", "discord_status", "discord_check", "discord_layout", "discord_tickets", "planner_accept",
+    "production_overview", "project_estimate", "discord_status", "discord_check", "discord_layout", "discord_tickets", "planner_accept", "ai_quota",
 ];
 
 pub async fn call(st: &Arc<AppState>, cmd: &str, args: &Value) -> R<Value> {
@@ -145,6 +145,8 @@ async fn dispatch(st: &Arc<AppState>, cmd: &str, args: &Value) -> R<Value> {
         "discord_tickets" => j!(bot::tickets(s)),
         "discord_import" => j!(bot::request(s, bot::Job::Import)),
         "discord_sync" => j!(bot::sync_now(s, p!("ticket_id"))),
+        "discord_ticket_action" => j!(crate::pipeline::action(st, p!("ticket_id"), &arg::<String>(args, "action")?)),
+        "ai_quota" => j!(c::ai_quota(s)),
         _ => err(format!("Comando desconocido: {cmd}")),
     }
 }

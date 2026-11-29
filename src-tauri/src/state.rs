@@ -26,6 +26,8 @@ pub struct AppState {
     pub bot_jobs: Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::bot::Job>>>,
     /// Escritorio conectado a un servidor remoto: el bot y la cola local se detienen para no duplicar trabajo.
     pub remote_mode: AtomicBool,
+    /// Trabajador de la canalización de tickets en marcha.
+    pub pipeline_busy: AtomicBool,
 }
 
 pub struct Guard<'a>(MutexGuard<'a, Option<Connection>>);
@@ -56,6 +58,7 @@ impl AppState {
             bot_restart: Default::default(),
             bot_jobs: Default::default(),
             remote_mode: Default::default(),
+            pipeline_busy: Default::default(),
         }
     }
     pub fn conn(&self) -> R<Guard<'_>> {

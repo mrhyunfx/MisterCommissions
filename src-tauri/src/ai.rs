@@ -304,6 +304,8 @@ pub struct ChatOut {
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
     pub cost: Option<Decimal>,
+    #[serde(default)]
+    pub cached_tokens: i64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -359,6 +361,7 @@ pub fn parse_chat(text: &str) -> R<ChatOut> {
         prompt_tokens: u["prompt_tokens"].as_i64().unwrap_or(0),
         completion_tokens: u["completion_tokens"].as_i64().unwrap_or(0),
         cost: dec_json(&u["cost"]),
+        cached_tokens: u["prompt_tokens_details"]["cached_tokens"].as_i64().unwrap_or(0),
     })
 }
 
@@ -412,6 +415,9 @@ impl Client {
                 tokio::time::sleep(Duration::from_millis(ms)).await;
             }
             rate_limit(self.rpm).await;
+            // Una sola solicitud a la vez hacia el proveedor (cuota por minuto y 0.1 vCPU en el servidor).
+            static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+            let _permit = ONE.acquire().await;
             let res = self
                 .http
                 .post(format!("{}/chat/completions", self.base))
@@ -755,8 +761,8 @@ pub fn record(conn: &Connection, action: &str, model: &str, h: &str, out: Option
         None => (None, false),
     };
     conn.execute(
-        "INSERT INTO ai_requests (created_at, action, model, input_hash, prompt_tokens, completion_tokens, cost, cost_estimated, cached, ok, error, response)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO ai_requests (created_at, action, model, input_hash, prompt_tokens, completion_tokens, cost, cost_estimated, cached, ok, error, response, cached_tokens)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
         params![
             schema::now(),
             action,
@@ -769,7 +775,8 @@ pub fn record(conn: &Connection, action: &str, model: &str, h: &str, out: Option
             cached as i64,
             error.is_none() as i64,
             error,
-            response
+            response,
+            out.map(|o| o.cached_tokens).unwrap_or(0)
         ],
     )?;
     Ok(conn.last_insert_rowid())

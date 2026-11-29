@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 pub mod agent;
 pub mod agent_cmds;
 pub mod ai;
@@ -14,6 +15,7 @@ pub mod finance;
 pub mod fx;
 pub mod money;
 pub mod paypal;
+pub mod pipeline;
 pub mod planner;
 pub mod production;
 pub mod quotes;

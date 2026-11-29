@@ -27,7 +27,7 @@ pub fn system_prompt(mode: &str, default_ccy: &str) -> String {
     };
     format!(
         "Eres el agente administrador de MisterCommissions, la app de un equipo creativo de dos personas (animación, lyric videos, Minecraft, 3D, edición). \
-Actúas con herramientas: no expliques cómo hacer algo manualmente, hazlo.\n\
+Actúas con herramientas: no expliques cómo hacer algo manualmente, hazlo. Puedes pedir varias herramientas en un mismo turno cuando no dependen entre sí; no repitas una llamada que ya hiciste.\n\
 Reglas:\n\
 1. Busca antes de crear (find_client, find_commission). Usa el cliente existente; si el mensaje trata de una comisión existente, actualízala en vez de crear otra.\n\
 2. Solicitud nueva: create_client si hace falta → create_commission (SIEMPRE category_id de la lista; video_seconds si se menciona duración; pending_info con lo que falte) → organize_schedule. Si falta información no esencial, registra igual y anótala en pending_info.\n\
@@ -159,10 +159,18 @@ fn placeholder_args(v: &Value) -> Value {
 fn execute_action(conn: &Connection, id: i64, run: i64, tool: &str, args: &Value) -> Value {
     let res = (|| -> R<(Value, Option<Value>)> {
         let args = resolve(conn, run, args)?;
-        let tx = conn.unchecked_transaction()?;
-        let o = tools::execute(&tx, tool, &args)?;
-        tx.commit()?;
-        Ok((o.result, o.undo))
+        // SAVEPOINT: atómico por acción y anidable dentro de la transacción de un plan completo.
+        conn.execute_batch("SAVEPOINT accion")?;
+        match tools::execute(conn, tool, &args) {
+            Ok(o) => {
+                conn.execute_batch("RELEASE accion")?;
+                Ok((o.result, o.undo))
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK TO accion; RELEASE accion");
+                Err(e)
+            }
+        }
     })();
     let now = schema::now();
     match res {
@@ -325,6 +333,10 @@ fn assistant_msg(m: &Value) -> Value {
     if let Some(tc) = m.get("tool_calls").filter(|t| t.as_array().is_some_and(|a| !a.is_empty())) {
         o["tool_calls"] = tc.clone();
     }
+    // Gemini 3 exige devolver sus firmas de razonamiento (extra_content) en los turnos siguientes.
+    if let Some(x) = m.get("extra_content") {
+        o["extra_content"] = x.clone();
+    }
     o
 }
 
@@ -393,6 +405,8 @@ async fn run_inner(st: &AppState, client: &ai::Client, input: RunInput) -> R<Val
     let (mut pt, mut ct, mut cost, mut calls, mut turns) = (0i64, 0i64, Decimal::ZERO, 0usize, 0usize);
     let mut summary = String::new();
     let mut error: Option<String> = None;
+    let (mut repeats, mut consecutive_errors) = (0usize, 0usize);
+    let mut stalled: Option<&str> = None;
     let info = client.info.clone().unwrap_or(ai::ModelInfo { id: model.clone(), structured_outputs: true, response_format: true, tools: true, images: true, prompt_price: Decimal::new(15, 8), completion_price: Decimal::new(5, 7), context_length: None });
     while turns < MAX_TURNS {
         turns += 1;
@@ -421,8 +435,10 @@ async fn run_inner(st: &AppState, client: &ai::Client, input: RunInput) -> R<Val
         cost += turn_cost.unwrap_or(est);
         {
             let c = st.conn()?;
-            let out = ai::ChatOut { content: String::new(), prompt_tokens: p, completion_tokens: c_, cost: turn_cost };
-            ai::record(&c, "agent", &model, &format!("run-{run_id}-{turns}"), Some(&out), est, false, None, None)?;
+            let cached = u["prompt_tokens_details"]["cached_tokens"].as_i64().unwrap_or(0);
+            let out = ai::ChatOut { content: String::new(), prompt_tokens: p, completion_tokens: c_, cost: turn_cost, cached_tokens: cached };
+            let action = if input.source == "chat" { "agent" } else { "agent-auto" };
+            ai::record(&c, action, &model, &format!("run-{run_id}-{turns}"), Some(&out), est, false, None, None)?;
         }
         let msg = resp["choices"][0]["message"].clone();
         if msg.is_null() {
@@ -435,6 +451,7 @@ async fn run_inner(st: &AppState, client: &ai::Client, input: RunInput) -> R<Val
             summary = msg["content"].as_str().unwrap_or("").trim().to_string();
             break;
         }
+        let mut repeats_this_turn = 0;
         for tc in tcs {
             calls += 1;
             let name = tc["function"]["name"].as_str().unwrap_or("").to_string();
@@ -448,11 +465,30 @@ async fn run_inner(st: &AppState, client: &ai::Client, input: RunInput) -> R<Val
                 let c = st.conn()?;
                 dispatch(&c, run_id, &mode, &name, &args).unwrap_or_else(|e| json!({"ok": false, "error": e.0}))
             };
+            // Bucles: la misma llamada repetida o errores seguidos no avanzan nada.
+            if result["duplicate_call"] == true {
+                repeats += 1;
+                repeats_this_turn += 1;
+            }
+            if result["ok"] == false {
+                consecutive_errors += 1;
+            } else {
+                consecutive_errors = 0;
+            }
             messages.push(json!({"role": "tool", "tool_call_id": tc["id"], "content": truncate(result.to_string())}));
         }
+        if repeats_this_turn == 0 {
+            repeats = 0;
+        }
+        if repeats >= 3 || consecutive_errors >= 4 {
+            stalled = Some(if repeats >= 3 { "El agente repetía las mismas llamadas sin avanzar; se detuvo para no gastar cuota." } else { "Varias herramientas fallaron seguidas; se detuvo para revisión." });
+            break;
+        }
     }
-    if summary.is_empty() && error.is_none() {
-        summary = "Se alcanzó el límite de pasos del agente; revisa las acciones realizadas.".into();
+    // Sin respuesta final (límite de pasos o bucle) la ejecución NO está terminada: queda como parcial.
+    let incomplete = summary.is_empty() && error.is_none();
+    if incomplete {
+        summary = stalled.unwrap_or("Se alcanzó el límite de pasos sin terminar; las acciones hechas se conservan y falta completar el resto.").to_string();
     }
     let c = st.conn()?;
     let check = verify(&c, run_id)?;
@@ -460,6 +496,8 @@ async fn run_inner(st: &AppState, client: &ai::Client, input: RunInput) -> R<Val
         "error"
     } else if check["proposed"].as_u64().unwrap_or(0) > 0 {
         "needs_approval"
+    } else if incomplete || error.is_some() {
+        "partial"
     } else {
         "done"
     };
@@ -471,7 +509,7 @@ async fn run_inner(st: &AppState, client: &ai::Client, input: RunInput) -> R<Val
         let (cid, clid) = linked(&c, run_id)?;
         let ist = match status {
             "error" => "error",
-            "needs_approval" => "needs_input",
+            "needs_approval" | "partial" => "needs_input",
             _ => "processed",
         };
         // Cuota gratuita agotada: el elemento vuelve a la cola persistente y se reintenta después (sin duplicar:

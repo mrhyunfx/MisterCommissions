@@ -432,7 +432,7 @@ fn ai_cache_and_monthly_budget() {
     };
     let h = ai::hash(&["extract", "x"]);
     assert!(ai::cache_get(&c, &h).unwrap().is_none());
-    let out = ai::ChatOut { content: "{}".into(), prompt_tokens: 10, completion_tokens: 5, cost: Some(d("1.50")) };
+    let out = ai::ChatOut { content: "{}".into(), prompt_tokens: 10, completion_tokens: 5, cost: Some(d("1.50")), cached_tokens: 0 };
     ai::record(&c, "extract", "m", &h, Some(&out), Decimal::ZERO, false, None, Some("{\"ok\":1}")).unwrap();
     assert_eq!(ai::cache_get(&c, &h).unwrap().as_deref(), Some("{\"ok\":1}"));
     // Fallidas no se cachean.
@@ -545,4 +545,41 @@ async fn gemini_daily_quota_keeps_inbox_item_queued() {
     assert_eq!(status, "pending", "queda en la cola persistente");
     assert!(retry.is_some());
     assert!(input.contains("kai@mail.com"), "el registro local conserva el original");
+}
+
+#[test]
+fn migration_6_repairs_tickets_cut_by_step_limit() {
+    // Base en v5 con un ticket «procesado» por un agente que se cortó y otro procesado bien.
+    let mut c = rusqlite::Connection::open_in_memory().unwrap();
+    c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    for sql in &db::MIGRATIONS[..5] {
+        c.execute_batch(sql).unwrap();
+    }
+    c.pragma_update(None, "user_version", 5).unwrap();
+    let now = "2026-11-28T10:00:00";
+    c.execute_batch(&format!(
+        "INSERT INTO clients (id, name, created_at, updated_at) VALUES (1, 'Luna', '{now}', '{now}');
+         INSERT INTO commissions (id, code, title, client_id, currency, status, created_at, updated_at) VALUES (1, 'MC-2026-0001', 'Lyric', 1, 'USD', 'queued', '{now}', '{now}');
+         INSERT INTO ai_runs (id, source, input, mode, status, summary, created_at) VALUES (1, 'discord', 'x', 'automatic', 'done', 'Se alcanzó el límite de pasos del agente; revisa las acciones realizadas.', '{now}');
+         INSERT INTO ai_runs (id, source, input, mode, status, summary, created_at) VALUES (2, 'discord', 'y', 'automatic', 'done', 'Todo bien', '{now}');
+         INSERT INTO inbox (id, source, content, content_hash, status, summary, run_id, created_at, updated_at) VALUES (1, 'discord', 'a', 'h1', 'processed', 'Se alcanzó el límite de pasos del agente', 1, '{now}', '{now}');
+         INSERT INTO inbox (id, source, content, content_hash, status, summary, run_id, created_at, updated_at) VALUES (2, 'discord', 'b', 'h2', 'processed', 'Todo bien', 2, '{now}', '{now}');
+         INSERT INTO discord_tickets (id, channel_id, guild_id, name, inbox_id, client_id, commission_id, opener_id, summary, created_at, updated_at)
+           VALUES (1, '500', '1', 'ticket-1', 1, 1, 1, '777', 'parcial', '{now}', '{now}'), (2, '600', '1', 'ticket-2', 2, NULL, NULL, NULL, 'ok', '{now}', '{now}');
+         INSERT INTO discord_messages (id, channel_id, role, content, created_at, processed) VALUES (10, '500', 'client', 'hola', '{now}', 1), (20, '600', 'client', 'hola', '{now}', 1);"
+    ))
+    .unwrap();
+    db::migrate(&mut c).unwrap();
+    assert_eq!(db::version(&c).unwrap(), db::MIGRATIONS.len());
+    let q = |sql: &str| -> String { c.query_row(sql, [], |r| r.get::<_, Option<String>>(0)).unwrap().unwrap_or_default() };
+    assert_eq!(q("SELECT proc_state FROM discord_tickets WHERE id = 1"), "pending", "el cortado vuelve a la cola");
+    assert!(q("SELECT proc_error FROM discord_tickets WHERE id = 1").starts_with("Reparación"));
+    assert_eq!(q("SELECT CAST(processed AS TEXT) FROM discord_messages WHERE id = 10"), "0", "se reanaliza completo");
+    assert_eq!(q("SELECT proc_state FROM discord_tickets WHERE id = 2"), "processed", "el correcto no se toca");
+    assert_eq!(q("SELECT CAST(processed AS TEXT) FROM discord_messages WHERE id = 20"), "1");
+    assert_eq!(q("SELECT status FROM ai_runs WHERE id = 1"), "partial", "ya no figura como terminado");
+    assert_eq!(q("SELECT discord_channel_id FROM commissions WHERE id = 1"), "500", "vínculo estable con el canal");
+    assert_eq!(q("SELECT discord_user_id FROM clients WHERE id = 1"), "777", "vínculo estable con el usuario de Discord");
+    let n: i64 = c.query_row("SELECT COUNT(*) FROM commissions", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1, "no se borra ni duplica nada");
 }

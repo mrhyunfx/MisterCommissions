@@ -18,8 +18,10 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("gemini_model", "\"auto\""),
     ("ai_free_only", "true"),
     ("ai_privacy_ack", "false"),
-    ("ai_rpm", "10"),
-    ("ai_rpd", "200"),
+    ("ai_rpm", "5"),
+    ("ai_rpd", "50"),
+    ("ai_reserve_pct", "30"),
+    ("discord_max_wait_min", "10"),
     ("notify", "true"),
     ("reminder_hours", "24"),
     ("update_auto_check", "true"),
@@ -37,7 +39,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("discord_admin_channel", "\"\""),
     ("discord_rules", r#"{"include":[],"exclude":["transcript*","*-logs","ticket-logs"],"closed":["closed-*","cerrado-*","*-closed"],"bots":[]}"#),
     ("discord_status_map", r#"{"rules":[{"emoji":"✅","status":"finished"},{"emoji":"🟧","status":"in_progress"}],"default":"queued"}"#),
-    ("discord_debounce_min", "10"),
+    ("discord_debounce_min", "1"),
     ("discord_max_runs_day", "40"),
     ("discord_ai_notice", "true"),
     ("discord_notice_text", "\"ℹ️ Para organizar tu pedido, los mensajes relevantes de este ticket pueden procesarse con inteligencia artificial (sin usarse para entrenar modelos). Un integrante del equipo te responderá personalmente.\""),
@@ -46,7 +48,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
 ];
 
 /// Claves que solo escribe la app (no la interfaz).
-const INTERNAL: &[&str] = &["notified", "discord_cursor", "brief_cache", "discord_since", "team_skills_seeded", "env_applied"];
+const INTERNAL: &[&str] = &["notified", "discord_cursor", "brief_cache", "discord_since", "team_skills_seeded", "env_applied", "defaults_v6"];
 
 fn snowflake(v: &Value) -> bool {
     v.as_str().is_some_and(|s| (15..=22).contains(&s.len()) && s.chars().all(|c| c.is_ascii_digit()))
@@ -76,6 +78,8 @@ fn validate(key: &str, v: &Value) -> R<()> {
         "gemini_model" => v.as_str().is_some_and(|s| s == "auto" || (s.starts_with("gemini-") && s.len() <= 80 && s.chars().all(|c| c.is_ascii_alphanumeric() || "-.".contains(c)))),
         "ai_rpm" => v.as_f64().is_some_and(|h| (1.0..=60.0).contains(&h)),
         "ai_rpd" => v.as_f64().is_some_and(|h| (1.0..=10000.0).contains(&h)),
+        "ai_reserve_pct" => v.as_f64().is_some_and(|h| (0.0..=90.0).contains(&h)),
+        "discord_max_wait_min" => v.as_f64().is_some_and(|h| (1.0..=1440.0).contains(&h)),
         "last_update_check" => v.as_str().is_some_and(|s| s.len() <= 40),
         "autonomy" => v.as_str().is_some_and(|s| ["automatic", "assisted", "supervised"].contains(&s)),
         "buffer_pct" => v.as_f64().is_some_and(|h| (0.0..=200.0).contains(&h)),
