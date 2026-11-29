@@ -290,11 +290,6 @@ fn send_job(st: &AppState, job: Job) {
     }
 }
 
-fn is_new_channel(cfg: &Cfg, id: &str) -> bool {
-    let t = discord::snowflake_time(id.parse().unwrap_or(0)).and_utc().with_timezone(&chrono::Local).format("%Y-%m-%dT%H:%M:%S").to_string();
-    !cfg.since.is_empty() && t > cfg.since
-}
-
 pub async fn on_payload(st: &Arc<AppState>, ctx: &Arc<Ctx>, text: &str) -> R<()> {
     let v: Value = serde_json::from_str(text)?;
     if v["op"] != 0 {
@@ -396,7 +391,9 @@ fn on_channel(st: &AppState, ctx: &Ctx, cfg: &Cfg, ch: Chan, created: bool) -> R
     if ticket {
         let (id, new) = tickets::upsert(&c, cfg, &ch)?;
         if new {
-            send_job(st, Job::Channel { id: ch.id.clone(), from_start: created || is_new_channel(cfg, &ch.id) });
+            // Ticket nuevo o recién detectado: se lee y analiza su conversación completa (también los anteriores).
+            let _ = created;
+            send_job(st, Job::Channel { id: ch.id.clone(), from_start: true });
         }
         st.notify("discord", id);
     } else if let Some(id) = tickets::ticket_id(&c, &ch.id) {
@@ -418,14 +415,13 @@ fn reconcile(st: &AppState, ctx: &Ctx, cfg: &Cfg) -> R<()> {
     }
     for ch in chans.values().filter(|ch| tickets::is_ticket(cfg, &chans, ch)) {
         let (id, new) = tickets::upsert(&c, cfg, ch)?;
-        if new {
-            if is_new_channel(cfg, &ch.id) {
-                send_job(st, Job::Channel { id: ch.id.clone(), from_start: true });
-            } else if ch.last_message > 0 {
-                // Ticket anterior a la integración: no se lee su historial (se puede importar desde Configuración).
-                c.execute("UPDATE discord_tickets SET last_message_id = ? WHERE id = ?", params![ch.last_message as i64, id])?;
-            }
+        // Tickets nuevos o que aún no tienen conversación guardada (detectados antes con el cursor al final):
+        // se lee su historial una vez para analizarlo. Los finalizados quedan como historial; los activos generan tareas.
+        let empty: bool = c.query_row("SELECT NOT EXISTS(SELECT 1 FROM discord_messages WHERE channel_id = ?)", [&ch.id], |r| r.get(0))?;
+        if new || (empty && ch.last_message > 0) {
+            send_job(st, Job::Channel { id: ch.id.clone(), from_start: true });
         }
+        let _ = id;
     }
     st.notify("discord", 0);
     Ok(())
@@ -648,7 +644,19 @@ async fn interaction(st: &Arc<AppState>, ctx: &Ctx, d: &Value) -> R<()> {
     let id = d["id"].as_str().unwrap_or("");
     let tok = d["token"].as_str().unwrap_or("");
     // Respuesta efímera (flags 64): solo la ve quien escribió el comando; los clientes nunca ven datos financieros.
-    ctx.rest.post(&format!("/interactions/{id}/{tok}/callback"), &json!({"type": 4, "data": {"content": discord::clip(&text, 1990), "flags": 64, "allowed_mentions": {"parse": []}}})).await?;
+    let title = match name {
+        "resumen" => "📝 Resumen del ticket",
+        "pendientes" => "🗂️ Tareas pendientes",
+        "hoy" => "📅 Hoy",
+        "semana" => "🗓️ Próximos 7 días",
+        "comision" => "🎬 Comisión",
+        "pagos" => "💰 Pagos pendientes",
+        "disponibilidad" => "👥 Disponibilidad del equipo",
+        "sincronizar" => "🔄 Sincronización",
+        _ => "MisterCommissions",
+    };
+    let e = discord::embed(title, &text, &[], if ok { discord::COLOR } else { 0xef4444 });
+    ctx.rest.post(&format!("/interactions/{id}/{tok}/callback"), &json!({"type": 4, "data": {"embeds": [e], "flags": 64, "allowed_mentions": {"parse": []}}})).await?;
     Ok(())
 }
 
@@ -828,7 +836,7 @@ pub async fn tick(st: &Arc<AppState>, ctx: &Ctx) -> R<()> {
         let mut notices = Vec::new();
         if cfg.notice && !cfg.notice_text.trim().is_empty() {
             for t in &due {
-                let ch: Option<String> = c.query_row("SELECT channel_id FROM discord_tickets WHERE id = ? AND status = 'open' AND notice_sent = 0", [t], |r| r.get(0)).optional()?;
+                let ch: Option<String> = c.query_row("SELECT channel_id FROM discord_tickets WHERE id = ? AND status = 'open' AND notice_sent = 0 AND COALESCE(channel_status, '') NOT IN ('finished', 'delivered')", [t], |r| r.get(0)).optional()?;
                 notices.extend(ch.map(|ch| (*t, ch)));
             }
         }
@@ -865,34 +873,94 @@ pub async fn tick(st: &Arc<AppState>, ctx: &Ctx) -> R<()> {
 
 /// Avisos del canal administrativo: cada uno tiene una clave y se publica una sola vez. Lo nuevo de cada vuelta
 /// se agrupa en un único mensaje para no inundar el canal.
+/// Categorías del mensaje agrupado del canal administrativo, en orden de aparición.
+pub const ALERT_GROUPS: &[&str] = &["🆕 Comisiones nuevas", "🔄 Cambios de estado", "⏰ Tickets sin respuesta", "⚠️ Riesgos de entrega", "🔔 Recordatorios"];
+
 pub fn admin_items(c: &Connection, cfg: &Cfg) -> R<Vec<(String, String)>> {
     let mut out: Vec<(String, String)> = Vec::new();
+    let mut q = c.prepare(
+        "SELECT t.id, t.name, t.guild_id, t.channel_id, t.channel_status, t.status_changed_at, COALESCE(cm.code, '') FROM discord_tickets t
+         LEFT JOIN commissions cm ON cm.id = t.commission_id WHERE t.status_changed_at IS NOT NULL AND t.channel_status IS NOT NULL",
+    )?;
+    for r in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?)))? {
+        let (id, name, g, ch, cs, at, code) = r?;
+        let label = crate::schema::STATUS.iter().find(|s| s.0 == cs).map(|s| s.1).unwrap_or(&cs);
+        out.push((format!("st:{id}:{at}"), format!("1|[#{name}]({}) → **{label}**{}", discord::link(&g, &ch), if code.is_empty() { String::new() } else { format!(" ({code})") })));
+    }
     let mut q = c.prepare(
         "SELECT cm.id, cm.code, cm.title, COALESCE(cl.name, '-'), t.guild_id, t.channel_id FROM discord_tickets t JOIN commissions cm ON cm.id = t.commission_id
          LEFT JOIN clients cl ON cl.id = cm.client_id WHERE cm.deleted_at IS NULL",
     )?;
     for r in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)))? {
         let (id, code, title, client, g, ch) = r?;
-        out.push((format!("newc:{id}"), format!("🆕 Comisión detectada: **{code}** «{title}» · {client} · {}", discord::link(&g, &ch))));
+        out.push((format!("newc:{id}"), format!("0|**{code}** «{title}» · {client} · [ticket]({})", discord::link(&g, &ch))));
     }
     for t in tickets::view(c, cfg.unanswered_hours)?.iter().filter(|t| t["unanswered_long"] == true) {
         out.push((
             format!("unans:{}:{}", t["channel_id"].as_str().unwrap_or(""), t["last_client_at"].as_str().unwrap_or("")),
-            format!("⏰ Ticket sin respuesta del equipo desde hace más de {} h: #{} ({}) {}", cfg.unanswered_hours, t["name"].as_str().unwrap_or(""), t["client"].as_str().or(t["opener"].as_str()).unwrap_or("?"), t["url"].as_str().unwrap_or("")),
+            format!("2|[#{}]({}) · {} · más de {} h", t["name"].as_str().unwrap_or(""), t["url"].as_str().unwrap_or(""), t["client"].as_str().or(t["opener"].as_str()).unwrap_or("?"), cfg.unanswered_hours),
         ));
     }
     let today = schema::today();
     let daily = brief::daily(c, today)?;
     for p in daily["problems"].as_array().into_iter().flatten().filter(|p| p["severity"] == "high") {
-        out.push((format!("prob:{}:{}", p["kind"].as_str().unwrap_or(""), p["commission_id"]), format!("⚠️ {}", p["message"].as_str().unwrap_or(""))));
+        out.push((format!("prob:{}:{}", p["kind"].as_str().unwrap_or(""), p["commission_id"]), format!("3|{}", p["message"].as_str().unwrap_or(""))));
     }
     let mut q = c.prepare("SELECT id, title FROM reminders WHERE deleted_at IS NULL AND done = 0 AND due_at <= ?")?;
     for r in q.query_map([schema::now()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
         let (id, title) = r?;
-        out.push((format!("rem:{id}"), format!("🔔 Recordatorio: {title}")));
+        out.push((format!("rem:{id}"), format!("4|{title}")));
     }
     out.retain(|(k, _)| c.query_row("SELECT 1 FROM discord_posts WHERE key = ?", [k], |_| Ok(())).optional().ok().flatten().is_none());
     Ok(out)
+}
+
+/// Un único embed con todas las novedades agrupadas por categoría (evita el spam en el canal administrativo).
+/// Devuelve también las claves que sí cupieron.
+pub fn alerts_embed(items: &[(String, String)]) -> (Value, Vec<String>) {
+    let mut fields = Vec::new();
+    let mut keys = Vec::new();
+    for (gi, g) in ALERT_GROUPS.iter().enumerate() {
+        let mine: Vec<&(String, String)> = items.iter().filter(|(_, t)| t.starts_with(&format!("{gi}|"))).collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let mut v = String::new();
+        let mut shown = 0;
+        for (k, t) in &mine {
+            let line = format!("• {}\n", &t[2..]);
+            if v.len() + line.len() > 960 {
+                break;
+            }
+            v += &line;
+            keys.push(k.clone());
+            shown += 1;
+        }
+        if shown < mine.len() {
+            v += &format!("…y {} más (en la app)", mine.len() - shown);
+        }
+        fields.push((format!("{g} ({})", mine.len()), v));
+    }
+    (discord::embed("Novedades de comisiones", "", &fields, 0xff7a1a), keys)
+}
+
+pub fn daily_embed(c: &Connection) -> R<Value> {
+    let today = schema::today();
+    let b = brief::daily(c, today)?;
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for m in b["members"].as_array().into_iter().flatten() {
+        let tasks: Vec<String> = m["tasks_today"].as_array().into_iter().flatten().map(|t| format!("{} · {} ({} h)", t["commission"].as_str().unwrap_or(""), t["title"].as_str().unwrap_or(""), t["hours"])).collect();
+        fields.push((format!("👤 {} · {} h disponibles", m["name"].as_str().unwrap_or(""), m["available_hours_today"]), bullets(&tasks, "Sin tareas hoy")));
+    }
+    let up: Vec<String> = b["upcoming"].as_array().into_iter().flatten().map(|u| format!("{} — {}{}", u["title"].as_str().unwrap_or(""), u["due"].as_str().unwrap_or(""), if u["late"] == true { " ⚠️" } else { "" })).collect();
+    fields.push(("📦 Próximas entregas".into(), bullets(&up, "Ninguna en los próximos días")));
+    let ask: Vec<String> = b["ask_clients"].as_array().into_iter().flatten().filter_map(|a| a["message"].as_str().map(String::from)).collect();
+    if !ask.is_empty() {
+        fields.push(("❓ Pedir a clientes".into(), bullets(&ask, "")));
+    }
+    let f = &b["finance"];
+    fields.push(("💰 Por cobrar".into(), format!("{} {} (sin verificar: {})", f["to_collect"].as_str().unwrap_or("0"), f["currency"].as_str().unwrap_or(""), f["unverified"].as_str().unwrap_or("0"))));
+    Ok(discord::embed(&format!("📋 Resumen diario · {today}"), b["next_action"].as_str().map(|n| format!("➡️ **Siguiente acción:** {n}")).as_deref().unwrap_or(""), &fields, discord::COLOR))
 }
 
 pub fn daily_text(c: &Connection) -> R<String> {
@@ -926,7 +994,7 @@ async fn admin_posts(st: &AppState, ctx: &Ctx, cfg: &Cfg) -> R<()> {
         let key = format!("daily:{}", schema::today());
         let hour: u32 = chrono::Timelike::hour(&chrono::Local::now());
         let has: bool = c.query_row("SELECT 1 FROM discord_posts WHERE key = ?", [&key], |_| Ok(())).optional()?.is_some();
-        let daily = (hour >= cfg.daily_hour && !has).then(|| daily_text(&c).map(|t| (key, t))).transpose()?;
+        let daily = (hour >= cfg.daily_hour && !has).then(|| daily_embed(&c).map(|t| (key, t))).transpose()?;
         (items, daily)
     };
     let mark = |keys: &[String]| -> R<()> {
@@ -936,21 +1004,13 @@ async fn admin_posts(st: &AppState, ctx: &Ctx, cfg: &Cfg) -> R<()> {
         }
         Ok(())
     };
-    if let Some((k, text)) = daily {
-        ctx.rest.send(&cfg.admin_channel, &text).await?;
+    if let Some((k, e)) = daily {
+        ctx.rest.send_embeds(&cfg.admin_channel, &[e]).await?;
         mark(&[k])?;
     }
     if !items.is_empty() {
-        let mut text = String::new();
-        let mut keys = Vec::new();
-        for (k, t) in items {
-            if text.len() + t.len() > 1900 {
-                break;
-            }
-            text += &format!("{t}\n");
-            keys.push(k);
-        }
-        ctx.rest.send(&cfg.admin_channel, text.trim_end()).await?;
+        let (e, keys) = alerts_embed(&items);
+        ctx.rest.send_embeds(&cfg.admin_channel, &[e]).await?;
         mark(&keys)?;
     }
     Ok(())
@@ -990,6 +1050,17 @@ mod tests {
         }
         assert!(admin_items(&c, &cfg).unwrap().is_empty(), "sin repetir avisos");
         assert!(daily_text(&c).unwrap().contains("Resumen diario"));
+        let d = daily_embed(&c).unwrap();
+        assert!(d["title"].as_str().unwrap().contains("Resumen diario") && d["fields"].as_array().unwrap().len() >= 3);
+        // Alertas agrupadas: un solo embed con una sección por categoría y «…y N más» si no cabe.
+        let mut many: Vec<(String, String)> = (0..80).map(|i| (format!("rem:{i}"), format!("4|Recordatorio número {i} con algo de texto"))).collect();
+        many.push(("newc:1".into(), "0|**MC-1** «Nova» · Luna".into()));
+        let (e, keys) = alerts_embed(&many);
+        let f = e["fields"].as_array().unwrap();
+        assert_eq!(f.len(), 2);
+        assert!(f[0]["name"].as_str().unwrap().starts_with("🆕") && f[1]["value"].as_str().unwrap().contains("más"));
+        assert!(keys.len() < 81 && keys.contains(&"newc:1".to_string()), "solo se marcan como publicados los que cupieron");
+        assert!(e.to_string().len() < 6500);
         assert_eq!(commands_body().as_array().unwrap().len(), 8);
     }
 
@@ -1024,7 +1095,7 @@ mod tests {
             .map(|r| r.unwrap())
             .collect();
         assert_eq!(rows.len(), 2, "solo canales de la categoría de tickets");
-        assert_eq!(rows[0], ("closed-0001".into(), "closed".into(), Some(10), 0), "ticket antiguo: cursor al final, sin historial");
+        assert_eq!((rows[0].0.as_str(), rows[0].1.as_str(), rows[0].3), ("closed-0001", "closed", 0), "ticket detectado; su historial se lee por REST");
         assert_eq!((rows[1].2, rows[1].3), (Some(20), 2), "mensaje y edición pendientes");
         let content: String = c.query_row("SELECT content FROM discord_messages WHERE id = 20", [], |r| r.get(0)).unwrap();
         assert!(content.ends_with("1 minuto"));

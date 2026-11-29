@@ -14,6 +14,13 @@
   let cats = $state<string[]>([...(s.discord_categories ?? [])]);
   let chans = $state<string[]>([...(s.discord_channels ?? [])]);
   let roles = $state<string[]>([...(s.discord_team_roles ?? [])]);
+  const STATUSES: [string, string][] = (app.schema?.entities.find((e: any) => e.name === "commissions")?.cols.find((c: any) => c.name === "status")?.options ?? []).map((o: any) => [o[0] ?? o.value, o[1] ?? o.label]);
+  type SRule = { emoji: string; status: string };
+  let smap = $state<{ rules: SRule[]; default: string }>({ rules: [...(s.discord_status_map?.rules ?? [])], default: s.discord_status_map?.default ?? "queued" });
+  async function saveMap() {
+    const rules = smap.rules.filter((r) => r.emoji.trim()).map((r) => ({ emoji: r.emoji.trim(), status: r.status }));
+    await run(setSetting("discord_status_map", { rules, default: smap.default }), "Equivalencias guardadas; se aplican a los próximos cambios de nombre");
+  }
   let rules = $state({ include: [], exclude: [], closed: [], bots: [], ...(s.discord_rules ?? {}) } as Record<string, string[]>);
 
   async function refresh() {
@@ -117,6 +124,23 @@
     <label class="field"><span>IDs de bots de tickets (vacío = cualquier bot)</span><ListInput bind:value={rules.bots} placeholder="ID del bot y Enter" /></label>
   </details>
   <div class="row"><button class="btn primary" onclick={saveScope}>Guardar detección y roles</button></div>
+
+  <h4>Estado de la comisión según el nombre del canal</h4>
+  <p class="tiny muted" style="margin: 0">Cuando el equipo añade un emoji al nombre del canal (en tiempo real), la comisión cambia de estado sin gastar IA y sin duplicarse. Las finalizadas se importan como historial y no generan alertas de falta de respuesta; las activas se analizan para generar y asignar sus tareas.</p>
+  {#each smap.rules as r, i}
+    <div class="row">
+      <input class="input" style="max-width: 80px; text-align: center; font-size: 16px" maxlength="8" bind:value={r.emoji} />
+      <span class="muted">→</span>
+      <select class="select" style="max-width: 240px" bind:value={r.status}>{#each STATUSES as [k, l]}<option value={k}>{l}</option>{/each}</select>
+      <button class="icon-btn danger" title="Quitar" onclick={() => (smap.rules = smap.rules.filter((_: SRule, j: number) => j !== i))}><Icon name="trash" size={13} /></button>
+    </div>
+  {/each}
+  <div class="row wrap">
+    <button class="btn sm" onclick={() => (smap.rules = [...smap.rules, { emoji: "", status: "in_progress" }])}><Icon name="plus" size={13} />Añadir emoji</button>
+    <label class="row small" style="gap: 6px">Sin emoji →
+      <select class="select sm" style="max-width: 220px" bind:value={smap.default}><option value="">No cambiar el estado</option>{#each STATUSES as [k, l]}<option value={k}>{l}</option>{/each}</select></label>
+    <button class="btn primary sm" onclick={saveMap}>Guardar equivalencias</button>
+  </div>
 
   <h4>3. Procesamiento y consumo</h4>
   <div class="row wrap">

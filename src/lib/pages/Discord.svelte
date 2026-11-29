@@ -18,7 +18,8 @@
   });
 
   const FILTERS: [string, string, (t: Row) => boolean][] = [
-    ["active", "Activos", (t) => t.status === "open"],
+    ["active", "Activos", (t) => t.status === "open" && !t.finished],
+    ["finished", "Finalizados", (t) => t.finished],
     ["unanswered", "Sin responder", (t) => t.unanswered],
     ["waiting", "Esperan actualización", (t) => t.status === "open" && (t.waiting_on === "team" || t.unanswered_long)],
     ["info", "Falta información", (t) => t.missing?.length > 0],
@@ -28,8 +29,11 @@
   ];
   const ST: Record<string, [string, string]> = {
     new: ["Nuevo", "blue"], waiting: ["Agrupando mensajes", "blue"], processing: ["Procesando…", "blue"], processed: ["Procesado", "green"],
-    needs_info: ["Falta información", "amber"], error: ["Error", "red"],
+    needs_info: ["Falta información", "amber"], error: ["Error", "red"], quota: ["En cola (cuota gratuita)", "amber"],
   };
+  const STATUS: Record<string, string> = Object.fromEntries(
+    (app.schema?.entities.find((e: any) => e.name === "commissions")?.cols.find((c: any) => c.name === "status")?.options ?? []).map((o: any) => [o[0] ?? o.value, o[1] ?? o.label]),
+  );
   const tickets = $derived((data?.tickets ?? []) as Row[]);
   const list = $derived.by(() => {
     const f = FILTERS.find((x) => x[0] === filter)![2];
@@ -72,6 +76,7 @@
         <span class="row small wrap">
           <b>#{t.name}</b>
           {#if t.status !== "open"}<span class="chip">{t.status === "deleted" ? "Eliminado" : "Cerrado"}</span>{/if}
+          {#if t.channel_status}<span class="chip {t.finished ? 'green' : t.channel_status === 'in_progress' ? 'orange' : ''}">{STATUS[t.channel_status] ?? t.channel_status}</span>{/if}
           <span class="chip {ST[t.state]?.[1] ?? ''}">{ST[t.state]?.[0] ?? t.state}</span>
           {#if t.unanswered}<span class="chip {t.unanswered_long ? 'red' : 'amber'}">Sin responder</span>{/if}
           {#if t.waiting_on === "client"}<span class="chip">Esperando al cliente</span>{/if}

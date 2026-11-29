@@ -72,6 +72,24 @@ Estados que se detectan:
 - **cerrado**: nombre `closed-*`, canal movido fuera de la categoría, hilo archivado o bloqueado, o un mensaje del bot de tickets que diga «ticket closed» o «ticket cerrado»;
 - **eliminado**: el canal se borró. El ticket se conserva en la app.
 
+### Estado por emoji en el nombre del canal
+
+El equipo marca el estado de cada comisión con un emoji en el nombre del canal. Equivalencias por defecto (se editan en *Configuración › Discord y servidor › Estado de la comisión según el nombre del canal*):
+
+| Nombre del canal | Estado de la comisión |
+|---|---|
+| `✅…` | Finalizada |
+| `🟧…` | En proceso |
+| sin emoji | En cola (pendiente) |
+
+- **En tiempo real**: al renombrar el canal, el estado de la comisión vinculada cambia al instante. No gasta IA ni duplica nada.
+- No pisa los subestados: una comisión «En revisión» sigue así si el canal dice 🟧.
+- Nunca reabre una comisión cancelada.
+- **Finalizadas**: se importan como **historial**, con precio, fechas y tareas completadas. No generan tareas pendientes, ni aviso de IA, ni alertas de falta de respuesta.
+- **Activas** (🟧 o sin emoji): al detectarlas se lee y analiza su conversación anterior. El agente extrae precio, fechas, instrucciones, referencias y requisitos, crea las tareas que falten y las asigna al integrante con la habilidad adecuada.
+- Las activas se procesan antes que las finalizadas cuando hay cola.
+- Las reglas de nombre (`ticket-*`, `closed-*`) ignoran los emojis de estado.
+
 ## 4. Comandos slash (solo equipo)
 
 `/resumen`, `/pendientes`, `/hoy`, `/semana`, `/comision [folio]`, `/pagos`, `/disponibilidad` y `/sincronizar`.
@@ -91,7 +109,7 @@ El bot publica, sin repetir avisos:
 - los posibles retrasos (problemas de prioridad alta);
 - los tickets sin respuesta del equipo tras N horas.
 
-Lo nuevo de cada vuelta se agrupa en un solo mensaje.
+Lo nuevo de cada vuelta llega en **un único embed** con una sección por categoría (comisiones nuevas, cambios de estado, sin respuesta, riesgos, recordatorios). Si algo no cabe, se indica «…y N más». El resumen diario y las respuestas de los comandos slash también son embeds.
 
 ## 6. Consumo de tokens
 

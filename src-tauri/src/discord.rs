@@ -81,6 +81,11 @@ impl Rest {
         Ok(out)
     }
 
+    /// Envía embeds (presentación limpia) sin mencionar a nadie.
+    pub async fn send_embeds(&self, channel: &str, embeds: &[Value]) -> R<Value> {
+        self.post(&format!("/channels/{channel}/messages"), &json!({"embeds": embeds, "allowed_mentions": {"parse": []}})).await
+    }
+
     /// Envía un mensaje sin mencionar a nadie (allowed_mentions vacío).
     pub async fn send(&self, channel: &str, content: &str) -> R<Value> {
         self.post(&format!("/channels/{channel}/messages"), &json!({"content": clip(content, 1990), "allowed_mentions": {"parse": []}})).await
@@ -187,6 +192,27 @@ pub fn snowflake_time(id: u64) -> chrono::NaiveDateTime {
 /// Enlace para abrir un canal o hilo en Discord.
 pub fn link(guild: &str, channel: &str) -> String {
     format!("https://discord.com/channels/{guild}/{channel}")
+}
+
+pub const COLOR: u32 = 0x2f6bff;
+
+/// Embed con los límites de Discord (título 256, descripción 4096, 25 campos de 1024, 6000 en total).
+pub fn embed(title: &str, description: &str, fields: &[(String, String)], color: u32) -> Value {
+    let mut total = title.len().min(256) + description.len().min(4000);
+    let mut fs = Vec::new();
+    for (n, v) in fields.iter().filter(|(_, v)| !v.trim().is_empty()).take(25) {
+        let (n, v) = (clip(n, 250), clip(v, 1020));
+        if total + n.len() + v.len() > 5800 {
+            break;
+        }
+        total += n.len() + v.len();
+        fs.push(json!({"name": n, "value": v, "inline": false}));
+    }
+    let mut e = json!({"title": clip(title, 250), "color": color, "fields": fs, "footer": {"text": "MisterCommissions"}});
+    if !description.trim().is_empty() {
+        e["description"] = json!(clip(description, 4000));
+    }
+    e
 }
 
 pub fn invite_url(app_id: &str) -> String {

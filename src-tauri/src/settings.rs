@@ -36,6 +36,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("discord_team_roles", "[]"),
     ("discord_admin_channel", "\"\""),
     ("discord_rules", r#"{"include":[],"exclude":["transcript*","*-logs","ticket-logs"],"closed":["closed-*","cerrado-*","*-closed"],"bots":[]}"#),
+    ("discord_status_map", r#"{"rules":[{"emoji":"✅","status":"finished"},{"emoji":"🟧","status":"in_progress"}],"default":"queued"}"#),
     ("discord_debounce_min", "10"),
     ("discord_max_runs_day", "40"),
     ("discord_ai_notice", "true"),
@@ -85,6 +86,16 @@ fn validate(key: &str, v: &Value) -> R<()> {
             o.keys().all(|k| ["include", "exclude", "closed", "bots"].contains(&k.as_str()))
                 && ["include", "exclude", "closed"].iter().all(|k| o.get(*k).is_none_or(patterns))
                 && o.get("bots").is_none_or(|b| snowflakes(b, 20))
+        }),
+        "discord_status_map" => v.as_object().is_some_and(|o| {
+            let st = |s: &Value| s.as_str().is_some_and(|s| crate::schema::STATUS.iter().any(|x| x.0 == s));
+            o.keys().all(|k| k == "rules" || k == "default")
+                && o.get("default").is_none_or(|d| d.as_str() == Some("") || st(d))
+                && o.get("rules").is_none_or(|r| {
+                    r.as_array().is_some_and(|a| {
+                        a.len() <= 12 && a.iter().all(|x| x["emoji"].as_str().is_some_and(|e| !e.trim().is_empty() && e.chars().count() <= 8) && st(&x["status"]))
+                    })
+                })
         }),
         "discord_debounce_min" => v.as_f64().is_some_and(|h| (0.0..=1440.0).contains(&h)),
         "discord_max_runs_day" => v.as_f64().is_some_and(|h| (0.0..=1000.0).contains(&h)),
@@ -152,5 +163,8 @@ mod tests {
         assert!(validate("ai_model", &json!("z-ai/glm-5.3-flash")).is_ok());
         assert!(validate("ai_model", &json!("bad model")).is_err());
         assert!(validate("api_key", &json!("x")).is_err());
+        assert!(validate("discord_status_map", &json!({"rules": [{"emoji": "✅", "status": "finished"}], "default": "queued"})).is_ok());
+        assert!(validate("discord_status_map", &json!({"rules": [{"emoji": "✅", "status": "hecho"}]})).is_err());
+        assert!(validate("discord_status_map", &json!({"rules": [{"emoji": "", "status": "finished"}]})).is_err());
     }
 }

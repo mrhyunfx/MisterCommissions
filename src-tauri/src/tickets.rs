@@ -27,6 +27,9 @@ pub struct Cfg {
     pub notice_text: String,
     pub daily_hour: u32,
     pub unanswered_hours: f64,
+    /// Emoji del nombre del canal → estado de la comisión (en orden); `status_default` si no hay ninguno.
+    pub status_rules: Vec<(String, String)>,
+    pub status_default: String,
     /// Momento en que se activó la integración: los canales creados después son tickets nuevos (se lee su historial).
     pub since: String,
 }
@@ -39,6 +42,7 @@ impl Cfg {
     pub fn load(c: &Connection) -> Cfg {
         let g = |k: &str| settings::get(c, k);
         let rules = g("discord_rules").unwrap_or(json!({}));
+        let smap = g("discord_status_map").unwrap_or(json!({}));
         let mut team_ids = Vec::new();
         if let Ok(mut st) = c.prepare("SELECT discord_id FROM members WHERE deleted_at IS NULL AND discord_id IS NOT NULL AND discord_id != ''") {
             team_ids = st.query_map([], |r| r.get::<_, String>(0)).map(|r| r.filter_map(|x| x.ok()).collect()).unwrap_or_default();
@@ -62,6 +66,14 @@ impl Cfg {
             daily_hour: g("discord_daily_hour").and_then(|v| v.as_f64()).unwrap_or(9.0) as u32,
             unanswered_hours: g("discord_unanswered_hours").and_then(|v| v.as_f64()).unwrap_or(12.0),
             since: settings::get_str(c, "discord_since").unwrap_or_default(),
+            status_rules: smap["rules"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| Some((r["emoji"].as_str()?.trim().to_string(), r["status"].as_str()?.to_string())))
+                .filter(|(e, _)| !e.is_empty())
+                .collect(),
+            status_default: smap["default"].as_str().unwrap_or("").to_string(),
         }
     }
 }
@@ -91,6 +103,58 @@ impl Chan {
     pub fn is_thread(&self) -> bool {
         [10, 11, 12].contains(&self.kind)
     }
+}
+
+/// Estado indicado por el nombre del canal: el primer emoji configurado que aparezca; si no hay, el de por defecto.
+pub fn emoji_status(cfg: &Cfg, name: &str) -> Option<String> {
+    cfg.status_rules
+        .iter()
+        .find(|(e, _)| name.contains(e.as_str()))
+        .map(|r| r.1.clone())
+        .or_else(|| (!cfg.status_default.is_empty()).then(|| cfg.status_default.clone()))
+}
+
+/// Nombre sin los emojis de estado ni separadores iniciales («✅┃ticket-12» → «ticket-12»), para las reglas de nombre.
+pub fn clean_name(cfg: &Cfg, name: &str) -> String {
+    let mut n = name.to_string();
+    for (e, _) in &cfg.status_rules {
+        n = n.replace(e.as_str(), "");
+    }
+    n.trim_start_matches(|c: char| !c.is_alphanumeric()).to_string()
+}
+
+/// Grupo de un estado: los subestados (p. ej. «En revisión» dentro de «En proceso») no se pisan.
+pub fn group(status: &str) -> u8 {
+    match status {
+        "in_progress" | "in_review" | "changes_requested" | "paused" => 1,
+        "finished" | "delivered" => 2,
+        "cancelled" => 3,
+        _ => 0,
+    }
+}
+
+pub fn is_done(status: Option<&str>) -> bool {
+    status.is_some_and(|s| group(s) == 2)
+}
+
+/// Aplica a la comisión vinculada el estado que indica el canal, sin duplicar nada y sin pisar subestados
+/// ni comisiones canceladas. Devuelve el estado nuevo si cambió.
+pub fn apply_status(c: &Connection, ticket: i64) -> R<Option<String>> {
+    let (cid, target): (Option<i64>, Option<String>) =
+        c.query_row("SELECT commission_id, channel_status FROM discord_tickets WHERE id = ?", [ticket], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let (Some(cid), Some(target)) = (cid, target) else { return Ok(None) };
+    let cur: Option<String> = c.query_row("SELECT status FROM commissions WHERE id = ? AND deleted_at IS NULL", [cid], |r| r.get(0)).optional()?;
+    let Some(cur) = cur else { return Ok(None) };
+    if group(&cur) == group(&target) || group(&cur) == 3 {
+        return Ok(None);
+    }
+    let mut m = serde_json::Map::new();
+    m.insert("id".into(), json!(cid));
+    m.insert("status".into(), json!(target));
+    schema::save(c, schema::entity("commissions")?, &m)?;
+    let label = schema::STATUS.iter().find(|s| s.0 == target).map(|s| s.1).unwrap_or(&target);
+    push_change(c, ticket, &format!("Comisión marcada como «{label}» por el nombre del canal"))?;
+    Ok(Some(target))
 }
 
 /// Comodín `*`, sin distinguir mayúsculas.
@@ -143,12 +207,12 @@ pub fn in_scope(cfg: &Cfg, chans: &HashMap<String, Chan>, ch: &Chan) -> bool {
 pub fn is_ticket(cfg: &Cfg, chans: &HashMap<String, Chan>, ch: &Chan) -> bool {
     [0, 5, 10, 11, 12].contains(&ch.kind)
         && in_scope(cfg, chans, ch)
-        && !any(&cfg.exclude, &ch.name)
-        && (cfg.include.is_empty() || any(&cfg.include, &ch.name) || cfg.channels.contains(&ch.id))
+        && !any(&cfg.exclude, &clean_name(cfg, &ch.name))
+        && (cfg.include.is_empty() || any(&cfg.include, &clean_name(cfg, &ch.name)) || cfg.channels.contains(&ch.id))
 }
 
 pub fn closed_by_name(cfg: &Cfg, name: &str) -> bool {
-    any(&cfg.closed, name)
+    any(&cfg.closed, &clean_name(cfg, name))
 }
 
 const CLOSE_WORDS: &[&str] = &["ticket closed", "ticket cerrado", "closed the ticket", "cerró el ticket", "ticket has been closed", "se cerró el ticket"];
@@ -286,10 +350,18 @@ pub fn upsert(c: &Connection, cfg: &Cfg, ch: &Chan) -> R<(i64, bool)> {
     let status = if ch.archived || closed_by_name(cfg, &ch.name) { "closed" } else { "open" };
     let kind = if ch.is_thread() { "thread" } else { "channel" };
     let now = schema::now();
+    let cs = emoji_status(cfg, &ch.name);
     if let Some(id) = ticket_id(c, &ch.id) {
-        let (old_name, old_status): (String, String) = c.query_row("SELECT name, status FROM discord_tickets WHERE id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        c.execute("UPDATE discord_tickets SET name = ?, parent_id = ?, status = ?, updated_at = ? WHERE id = ?", params![ch.name, ch.parent, status, now, id])?;
-        if old_status != status {
+        let (old_name, old_status, old_cs): (String, String, Option<String>) =
+            c.query_row("SELECT name, status, channel_status FROM discord_tickets WHERE id = ?", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        c.execute("UPDATE discord_tickets SET name = ?, parent_id = ?, status = ?, channel_status = ?, updated_at = ? WHERE id = ?", params![ch.name, ch.parent, status, cs, now, id])?;
+        if old_cs != cs {
+            // Cambio de nombre en tiempo real (p. ej. el equipo añadió ✅): estado de la comisión sin pasar por la IA.
+            c.execute("UPDATE discord_tickets SET status_changed_at = ? WHERE id = ?", params![now, id])?;
+            if apply_status(c, id)?.is_none() {
+                push_change(c, id, &format!("Canal renombrado a #{}", ch.name))?;
+            }
+        } else if old_status != status {
             push_change(c, id, if status == "closed" { "Ticket cerrado o archivado" } else { "Ticket reabierto" })?;
         } else if old_name != ch.name {
             push_change(c, id, &format!("Canal renombrado a #{}", ch.name))?;
@@ -297,8 +369,8 @@ pub fn upsert(c: &Connection, cfg: &Cfg, ch: &Chan) -> R<(i64, bool)> {
         return Ok((id, false));
     }
     c.execute(
-        "INSERT INTO discord_tickets (channel_id, guild_id, parent_id, name, kind, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        params![ch.id, cfg.guild, ch.parent, ch.name, kind, status, now, now],
+        "INSERT INTO discord_tickets (channel_id, guild_id, parent_id, name, kind, status, channel_status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![ch.id, cfg.guild, ch.parent, ch.name, kind, status, cs, now, now],
     )?;
     let id = c.last_insert_rowid();
     push_change(c, id, "Ticket detectado")?;
@@ -431,7 +503,7 @@ fn auto_link_client(c: &Connection, ticket: i64) -> R<()> {
 pub fn batch(c: &Connection, ticket: i64) -> R<Option<(String, String, Vec<i64>)>> {
     auto_link_client(c, ticket)?;
     let t = c.query_row(
-        "SELECT channel_id, name, status, client_id, commission_id, opener_name, opener_handle, COALESCE(summary, '') FROM discord_tickets WHERE id = ?",
+        "SELECT channel_id, name, status, client_id, commission_id, opener_name, opener_handle, COALESCE(summary, ''), channel_status FROM discord_tickets WHERE id = ?",
         [ticket],
         |r| {
             Ok((
@@ -443,10 +515,11 @@ pub fn batch(c: &Connection, ticket: i64) -> R<Option<(String, String, Vec<i64>)
                 r.get::<_, Option<String>>(5)?,
                 r.get::<_, Option<String>>(6)?,
                 r.get::<_, String>(7)?,
+                r.get::<_, Option<String>>(8)?,
             ))
         },
     )?;
-    let (channel, name, status, client, commission, opener, handle, summary) = t;
+    let (channel, name, status, client, commission, opener, handle, summary, cstatus) = t;
     let mut st = c.prepare("SELECT id, author_name, role, content, attachments, created_at, edited_at, deleted FROM discord_messages WHERE channel_id = ? AND processed = 0 AND role != 'self' ORDER BY id")?;
     type Row = (i64, Option<String>, String, String, String, String, Option<String>, bool);
     let rows: Vec<Row> = st.query_map([&channel], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?.collect::<Result<_, _>>()?;
@@ -510,6 +583,15 @@ pub fn batch(c: &Connection, ticket: i64) -> R<Option<(String, String, Vec<i64>)
     if !summary.is_empty() {
         ctx += &format!("Resumen acumulado de lo ya procesado: {summary}\n");
     }
+    if let Some(cs) = cstatus.as_deref() {
+        let label = schema::STATUS.iter().find(|s| s.0 == cs).map(|s| s.1).unwrap_or(cs);
+        ctx += &format!("Estado indicado por el nombre del canal (lo marca el equipo y tiene prioridad): {cs} («{label}»).\n");
+        ctx += if is_done(Some(cs)) {
+            "Comisión FINALIZADA: regístrala como historial (create_commission con status=\"finished\", precio, fechas, categoría y horas si constan) y marca sus tareas como completadas. No crees tareas pendientes, recordatorios ni planificación, y no la reportes como pendiente.\n"
+        } else {
+            "Comisión ACTIVA: analiza toda la conversación y extrae precio, moneda, fechas de entrega, instrucciones, referencias (enlaces y adjuntos) y requisitos técnicos (duración, resolución, formato). Guárdalos en la comisión (description, pending_info, materials y record_change_request con new_references). Genera las tareas pendientes que falten, asígnalas al integrante con la habilidad adecuada (skill + assign_team_member) y ejecuta organize_schedule.\n"
+        };
+    }
     ctx += &format!(
         "Instrucciones para tickets: compara los mensajes nuevos con el estado actual y actualiza solo lo que cambió, sin duplicar clientes, comisiones, tareas ni pagos. \
 Solicitud nueva sin comisión vinculada → find_commission y, si no existe, create_commission (+ create_client). Materiales o ilustraciones recibidos → update_commission materials; \
@@ -530,7 +612,7 @@ pub fn due(c: &Connection) -> R<Vec<i64>> {
     let mut st = c.prepare(
         "SELECT t.id FROM discord_tickets t LEFT JOIN inbox i ON i.id = t.inbox_id
          WHERE t.pending > 0 AND t.status != 'deleted' AND COALESCE(t.due_at, '') <= ? AND (i.id IS NULL OR i.status NOT IN ('pending', 'processing'))
-         ORDER BY t.due_at LIMIT 10",
+         ORDER BY COALESCE(t.channel_status IN ('finished', 'delivered'), 0), t.due_at LIMIT 10",
     )?;
     let v = st.query_map([schema::now()], |r| r.get(0))?.collect::<Result<_, _>>()?;
     Ok(v)
@@ -589,6 +671,7 @@ pub fn link(c: &Connection, a: &Value) -> R<Value> {
     if prev.is_none() && a["commission_id"].as_i64().is_some() {
         push_change(c, id, "Comisión vinculada")?;
     }
+    apply_status(c, id)?;
     Ok(json!({"ok": true, "ticket_id": id}))
 }
 
@@ -602,7 +685,7 @@ pub fn view(c: &Connection, unanswered_hours: f64) -> R<Vec<Value>> {
     let mut st = c.prepare(
         "SELECT t.id, t.channel_id, t.guild_id, t.name, t.kind, t.status, t.client_id, cl.name, t.commission_id, cm.code, cm.title, cm.status,
                 t.opener_name, COALESCE(t.summary, i.summary), t.missing, t.problems, t.changes, t.waiting_on, t.last_client_at, t.last_team_at,
-                t.pending, t.due_at, i.status, i.run_id, t.updated_at, i.retry_at,
+                t.pending, t.due_at, i.status, i.run_id, t.updated_at, i.retry_at, t.channel_status,
                 (SELECT COUNT(*) FROM discord_messages m WHERE m.channel_id = t.channel_id AND m.deleted = 0) AS n
          FROM discord_tickets t LEFT JOIN clients cl ON cl.id = t.client_id LEFT JOIN commissions cm ON cm.id = t.commission_id LEFT JOIN inbox i ON i.id = t.inbox_id
          WHERE t.status != 'deleted' OR t.updated_at >= date('now', '-7 day')
@@ -617,7 +700,9 @@ pub fn view(c: &Connection, unanswered_hours: f64) -> R<Vec<Value>> {
         let missing = js(14)?;
         let problems = js(15)?;
         let pending: i64 = r.get(20)?;
-        let unanswered = status == "open" && last_client.as_ref().is_some_and(|lc| last_team.as_ref().is_none_or(|lt| lc > lt));
+        let channel_status: Option<String> = r.get(26)?;
+        let finished = is_done(channel_status.as_deref());
+        let unanswered = status == "open" && !finished && last_client.as_ref().is_some_and(|lc| last_team.as_ref().is_none_or(|lt| lc > lt));
         let retry: Option<String> = r.get(25)?;
         let state = match inbox.as_deref() {
             Some("pending") if retry.is_some() => "quota",
@@ -635,7 +720,7 @@ pub fn view(c: &Connection, unanswered_hours: f64) -> R<Vec<Value>> {
             "commission_status": r.get::<_, Option<String>>(11)?, "opener": r.get::<_, Option<String>>(12)?, "summary": r.get::<_, Option<String>>(13)?,
             "missing": missing, "problems": problems, "changes": js(16)?, "waiting_on": r.get::<_, Option<String>>(17)?,
             "last_client_at": last_client, "last_team_at": last_team, "pending": pending, "due_at": r.get::<_, Option<String>>(21)?, "state": state,
-            "run_id": r.get::<_, Option<i64>>(23)?, "updated_at": r.get::<_, String>(24)?, "messages": r.get::<_, i64>(26)?, "retry_at": retry,
+            "run_id": r.get::<_, Option<i64>>(23)?, "updated_at": r.get::<_, String>(24)?, "messages": r.get::<_, i64>(27)?, "retry_at": retry, "channel_status": channel_status, "finished": finished,
             "unanswered": unanswered, "unanswered_long": unanswered && last_client.as_deref().is_some_and(|lc| lc < limit.as_str()),
             "url": discord::link(&r.get::<_, String>(2)?, &r.get::<_, String>(1)?),
         }))
@@ -768,6 +853,58 @@ mod tests {
         assert!(v[0]["changes"].as_array().unwrap().len() >= 3);
         assert_eq!(v[0]["unanswered"], false, "el equipo respondió después");
         assert_eq!(set_status(&conn, "500", "closed").unwrap(), Some(t));
+    }
+
+    #[test]
+    fn emoji_status_follows_channel_renames_without_duplicates() {
+        let conn = crate::db::open_memory().unwrap();
+        let mut c = cfg();
+        // Valores por defecto de la app: ✅ finalizada, 🟧 en proceso, sin emoji pendiente (en cola).
+        let d = Cfg::load(&conn);
+        assert_eq!(d.status_rules, vec![("✅".to_string(), "finished".to_string()), ("🟧".to_string(), "in_progress".to_string())]);
+        c.status_rules = d.status_rules.clone();
+        c.status_default = d.status_default.clone();
+        c.include = vec!["ticket-*".into()];
+        assert_eq!(emoji_status(&c, "✅┃ticket-12").as_deref(), Some("finished"));
+        assert_eq!(emoji_status(&c, "🟧ticket-12").as_deref(), Some("in_progress"));
+        assert_eq!(emoji_status(&c, "ticket-12").as_deref(), Some("queued"));
+        assert_eq!(clean_name(&c, "✅┃ticket-12"), "ticket-12");
+        let map = HashMap::new();
+        assert!(is_ticket(&c, &map, &ch("500", "✅-ticket-12", 0, Some("100"))), "los patrones de nombre ignoran el emoji");
+        let (t, _) = upsert(&conn, &c, &ch("500", "ticket-12", 0, Some("100"))).unwrap();
+        let o = crate::tools::execute(&conn, "create_commission", &json!({"title": "Lyric Nova"})).unwrap();
+        let cid = o.result["commission_id"].as_i64().unwrap();
+        link(&conn, &json!({"ticket_id": t, "commission_id": cid, "summary": "x"})).unwrap();
+        let st = |conn: &Connection| conn.query_row("SELECT status FROM commissions WHERE id = ?", [cid], |r| r.get::<_, String>(0)).unwrap();
+        let before = st(&conn);
+        // En tiempo real: el equipo añade 🟧 y luego ✅ al nombre del canal.
+        upsert(&conn, &c, &ch("500", "🟧ticket-12", 0, Some("100"))).unwrap();
+        assert_eq!(st(&conn), "in_progress");
+        conn.execute("UPDATE commissions SET status = 'in_review' WHERE id = ?", [cid]).unwrap();
+        upsert(&conn, &c, &ch("500", "🟧┃ticket-12", 0, Some("100"))).unwrap();
+        assert_eq!(st(&conn), "in_review", "los subestados no se pisan");
+        upsert(&conn, &c, &ch("500", "✅ticket-12", 0, Some("100"))).unwrap();
+        assert_eq!(st(&conn), "finished");
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM commissions", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1, "sin duplicados");
+        let _ = before;
+        // Finalizada: sin alertas de falta de respuesta y contexto de historial para el agente.
+        store(&conn, &c, "99", t, &msg(10, "7", "¿Ya está mi video?")).unwrap();
+        let v = view(&conn, 0.0).unwrap();
+        assert_eq!((v[0]["finished"].as_bool(), v[0]["unanswered"].as_bool()), (Some(true), Some(false)));
+        let (_, ctx, _) = batch(&conn, t).unwrap().unwrap();
+        assert!(ctx.contains("FINALIZADA") && ctx.contains("historial"));
+        // Cancelada: el nombre del canal no la reabre.
+        conn.execute("UPDATE commissions SET status = 'cancelled' WHERE id = ?", [cid]).unwrap();
+        upsert(&conn, &c, &ch("500", "🟧ticket-12", 0, Some("100"))).unwrap();
+        assert_eq!(st(&conn), "cancelled");
+        // Activa: instrucciones para extraer datos y generar tareas.
+        let (t2, _) = upsert(&conn, &c, &ch("600", "🟧ticket-13", 0, Some("100"))).unwrap();
+        let mut m2 = msg(20, "8", "Quiero un lyric video de 3 min para el 20 de diciembre, 80 USD");
+        m2.channel_id = "600".into();
+        store(&conn, &c, "99", t2, &m2).unwrap();
+        let (_, ctx, _) = batch(&conn, t2).unwrap().unwrap();
+        assert!(ctx.contains("ACTIVA") && ctx.contains("assign_team_member"));
     }
 
     #[test]
