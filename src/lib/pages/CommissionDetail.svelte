@@ -7,6 +7,8 @@
   import Icon from "../components/Icon.svelte";
   import Modal from "../components/Modal.svelte";
   import EntityForm from "../components/EntityForm.svelte";
+  import Cover from "../components/Cover.svelte";
+  import { pickImage, removeImage } from "../images";
 
   let { id, tab: initialTab }: { id: number; tab?: string } = $props();
   // svelte-ignore state_referenced_locally
@@ -27,6 +29,8 @@
   let timerTask = $state<string | number>("");
   let timerMember = $state("");
   let formKey = $state(0);
+  let chat = $state<any>(null);
+  let card = $state<any>(null);
   let members: Row[] = $state([]);
   $effect(() => { api.list("members", { limit: 50 }).then((p) => (members = p.rows)); });
 
@@ -35,6 +39,9 @@
     if (!r) { app.drawer = null; return; }
     c = r;
     const f = { filters: { commission_id: id }, limit: 1000 };
+    api.call("commission_chat", { id }).then((r) => (chat = r)).catch(() => (chat = null));
+    // Portada, tipo y próxima acción ya vienen calculados en el Resumen.
+    api.call("summary", { since: null }).then((s: any) => (card = s.commissions.find((x: any) => x.id === id) ?? null)).catch(() => {});
     [tasks, payments, refunds, entries, files, history] = await Promise.all([
       api.list("tasks", { ...f }).then((p) => p.rows),
       api.list("payments", { ...f }).then((p) => p.rows),
@@ -139,26 +146,32 @@
 
 {#if c}
   <header class="dh">
-    <div class="row between">
-      <span class="mono tiny muted">{c.code}{c.archived ? " · archivada" : ""}</span>
-      <div class="row" style="gap: 2px">
-        <button class="icon-btn" title="Asistente IA" onclick={() => go("assistant", { commission: id })}><Icon name="sparkles" /></button>
-        <button class="icon-btn" title="Duplicar" onclick={duplicate}><Icon name="copy" /></button>
-        <button class="icon-btn" title={c.archived ? "Desarchivar" : "Archivar"} onclick={() => save({ archived: !c!.archived }, c!.archived ? "Comisión restaurada del archivo" : "Comisión archivada")}><Icon name="archive" /></button>
-        <button class="icon-btn danger" title="Enviar a la papelera" onclick={trashCommission}><Icon name="trash" /></button>
-        <button class="icon-btn" title="Cerrar (Esc)" onclick={() => (app.drawer = null)}><Icon name="x" /></button>
+    <div class="banner">
+      <Cover {id} version={card?.cover_v} icon={card?.icon} color={card?.color} />
+      <div class="tools">
+        <button class="icon-btn" title="Cambiar portada" aria-label="Cambiar portada" onclick={() => pickImage("commission", id)}><Icon name="camera" /></button>
+        {#if card?.cover_v}<button class="icon-btn" title="Quitar portada" aria-label="Quitar portada" onclick={() => removeImage("commission", id)}><Icon name="undo" /></button>{/if}
+        <button class="icon-btn" title="Asistente IA" aria-label="Asistente IA" onclick={() => go("assistant", { commission: id })}><Icon name="sparkles" /></button>
+        <button class="icon-btn" title="Duplicar" aria-label="Duplicar" onclick={duplicate}><Icon name="copy" /></button>
+        <button class="icon-btn" title={c.archived ? "Desarchivar" : "Archivar"} aria-label={c.archived ? "Desarchivar" : "Archivar"} onclick={() => save({ archived: !c!.archived }, c!.archived ? "Comisión restaurada del archivo" : "Comisión archivada")}><Icon name="archive" /></button>
+        <button class="icon-btn danger" title="Enviar a la papelera" aria-label="Enviar a la papelera" onclick={trashCommission}><Icon name="trash" /></button>
+        <button class="icon-btn" title="Cerrar (Esc)" aria-label="Cerrar" onclick={() => (app.drawer = null)}><Icon name="x" /></button>
       </div>
     </div>
-    <h2 class="title">{c.title}</h2>
-    <div class="row wrap small">
-      <select class="select sm status" bind:value={c.status} onchange={() => save({ status: c!.status }, "Estado actualizado")}>
-        {#each statusOpts as [k, l]}<option value={k}>{l}</option>{/each}
-      </select>
-      <span class="chip {FIN_COLOR[c.fin.status]}">{finLabel(c.fin.status)}</span>
-      <span class="muted">{c.client_name ?? "Sin cliente"} · {c.category_name ?? "Sin categoría"}{c.subcategory ? ` › ${c.subcategory}` : ""}</span>
+    <div class="id">
+      <h2 class="title">{c.title}</h2>
+      <p class="muted small">{c.client_name ?? "Sin cliente"}, {c.category_name ?? "sin tipo"}{c.subcategory ? ` (${c.subcategory})` : ""}{c.archived ? ", archivada" : ""}</p>
+      <div class="row wrap">
+        <select class="select sm status" bind:value={c.status} onchange={() => save({ status: c!.status }, "Estado actualizado")} aria-label="Estado">
+          {#each statusOpts as [k, l]}<option value={k}>{l}</option>{/each}
+        </select>
+        <select class="select sm status" value={c.member_id ?? ""} aria-label="Integrante responsable" onchange={(e) => save({ member_id: e.currentTarget.value ? Number(e.currentTarget.value) : null }, "Responsable actualizado")}>
+          <option value="">Sin responsable fijo</option>{#each members as m (m.id)}<option value={m.id}>{m.name}</option>{/each}
+        </select>
+      </div>
     </div>
-    <div class="tabs" style="margin: 12px 0 0">
-      {#each [["summary", "Resumen"], ["tasks", `Tareas ${c.tasks_done}/${c.tasks_total}`], ["money", "Pagos"], ["time", "Tiempo"], ["files", `Archivos ${files.length || ""}`], ["history", "Historial"]] as [k, l]}
+    <div class="tabs">
+      {#each [["summary", "Resumen"], ["tasks", `Tareas ${c.tasks_done}/${c.tasks_total}`], ["money", "Pagos"], ["discord", "Discord"], ["time", "Tiempo"], ["files", `Archivos ${files.length || ""}`], ["history", "Historial"]] as [k, l]}
         <button class="tab" class:on={tab === k} onclick={() => (tab = k)}>{l}</button>
       {/each}
     </div>
@@ -166,11 +179,15 @@
 
   <div class="db">
     {#if tab === "summary"}
-      <div class="grid g3">
-        <div class="card kpi"><span class="label">Precio acordado</span><span class="value small-v">{money(c.price, c.currency)}</span><span class="sub">Anticipo requerido {money(c.deposit, c.currency)}</span></div>
-        <div class="card kpi"><span class="label">Cobrado</span><span class="value small-v">{money(c.fin.paid, c.currency)}</span><span class="sub">Neto {money(c.fin.net)}{c.fin.refunded !== "0.00" ? ` · reembolsado ${money(c.fin.refunded)}` : ""}</span></div>
-        <div class="card kpi"><span class="label">Saldo pendiente</span><span class="value small-v" style="color: {c.fin.balance === '0.00' ? 'var(--green)' : 'var(--orange)'}">{money(c.fin.balance, c.currency)}</span><span class="sub">{c.fin.unconfirmed !== "0.00" ? `${money(c.fin.unconfirmed)} sin confirmar` : "todo confirmado"}</span></div>
-      </div>
+      {#if card?.open && card.next}<div class="alert blue next"><Icon name="play" size={15} /><span><b>Siguiente paso:</b> {card.next}</span></div>{/if}
+      <dl class="dates">
+        <div><dt>Entrega</dt><dd>{c.due_date ? date(c.due_date) : "Sin confirmar"}</dd></div>
+        <div><dt>Inicio</dt><dd>{c.start_date ? date(c.start_date) : "Sin fecha"}</dd></div>
+        <div><dt>Solicitada</dt><dd>{c.requested_at ? date(c.requested_at) : "Sin fecha"}</dd></div>
+      </dl>
+      <h3>Requisitos</h3>
+      <p class="reqs">{c.description?.trim() || "Aún no hay requisitos registrados."}</p>
+      {#if c.pending_info?.length}<p class="small pend">Falta confirmar: {c.pending_info.join(", ")}.</p>{/if}
       <div class="card" style="margin: 12px 0">
         <div class="row between small"><span>Avance de tareas <b>{c.progress}%</b> <span class="muted">({c.tasks_done}/{c.tasks_total}{c.open_hours ? ` · ${c.open_hours} h pendientes` : ""})</span></span><span class="muted">{c.tasks_total ? "independiente del estado de producción" : "manual (sin tareas)"}</span></div>
         {#if c.progress_mismatch}
@@ -195,9 +212,35 @@
           {#if c.revisions_included !== null && c.revisions_used > c.revisions_included}<span class="chip orange">revisiones extra</span>{/if}
         </div>
       </div>
-      {#key formKey}
+      <div class="grid g3 fin">
+        <div class="card kpi"><span class="label">Precio acordado</span><span class="value small-v">{money(c.price, c.currency)}</span><span class="sub">Anticipo {money(c.deposit, c.currency)}</span></div>
+        <div class="card kpi"><span class="label">Cobrado</span><span class="value small-v">{money(c.fin.paid, c.currency)}</span><span class="sub">{finLabel(c.fin.status)}</span></div>
+        <div class="card kpi"><span class="label">Saldo pendiente</span><span class="value small-v">{money(c.fin.balance, c.currency)}</span><span class="sub">{c.fin.unconfirmed !== "0.00" ? `${money(c.fin.unconfirmed)} sin confirmar` : "Todo confirmado"}</span></div>
+      </div>
+      <details class="adv">
+        <summary>Editar todos los datos</summary>
+        <div class="in">
+          {#key formKey}
         <EntityForm name="commissions" value={c} hide={["status"]} onsaved={(r) => { c = r; formKey++; toast("Cambios guardados", "ok"); }} />
       {/key}
+        </div>
+      </details>
+    {:else if tab === "discord"}
+      {#if chat}
+        <div class="row between wrap" style="margin-bottom: 10px">
+          <span class="small muted">#{chat.name}</span>
+          <button class="btn sm" onclick={() => run(api.call("open_url", { url: chat.url }))}><Icon name="external" size={14} />Abrir en Discord</button>
+        </div>
+        {#if chat.summary}<div class="alert blue small" style="margin-bottom: 12px">{chat.summary}</div>{/if}
+        <div class="chat">
+          {#each chat.messages as m}
+            <div class="msg" class:team={m.role === "team"}>
+              <span class="tiny muted">{m.author ?? "Sin nombre"}, {dateTime(m.at)}</span>
+              <p>{m.text}{#if m.files}<span class="muted small"> ({m.files} {m.files === 1 ? "adjunto" : "adjuntos"})</span>{/if}</p>
+            </div>
+          {:else}<div class="empty">Aún no hay mensajes guardados de este ticket.</div>{/each}
+        </div>
+      {:else}<div class="empty">Esta comisión no está vinculada a un ticket de Discord.</div>{/if}
     {:else if tab === "tasks"}
       <div class="row between" style="margin-bottom: 10px">
         <span class="small muted">{hours(taskHours)} planificadas · estimado total {hours(c.est_hours)}</span>
@@ -363,14 +406,34 @@
 {/if}
 
 <style>
-  .dh { padding: 14px 18px 0; border-bottom: 1px solid var(--line); flex: none; }
-  .title { font-size: 19px; margin: 4px 0 8px; }
-  .status { width: auto; min-width: 170px; }
-  .db { flex: 1; min-height: 0; overflow: auto; padding: 16px 18px 28px; }
+  .dh { border-bottom: 1px solid var(--line); flex: none; }
+  .banner { position: relative; height: clamp(96px, 17vh, 168px); overflow: hidden; }
+  .tools { position: absolute; top: 10px; right: 10px; display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: rgba(6, 8, 14, 0.7); backdrop-filter: blur(12px); }
+  .tools .icon-btn { color: #e8eaf2; }
+  .id { display: flex; flex-direction: column; gap: 6px; padding: 14px 20px 0; }
+  .id p { margin: 0; }
+  .title { font-size: 24px; overflow-wrap: anywhere; }
+  .status { width: auto; min-width: 180px; }
+  .tabs { margin: 10px 20px 0; border: 0; margin-bottom: 0; scrollbar-width: none; }
+  .next { margin-bottom: 14px; align-items: center; }
+  .dates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0 0 18px; }
+  .dates dt { font-size: 12.5px; color: var(--muted); }
+  .dates dd { margin: 2px 0 0; font-family: var(--display); font-size: 17px; }
+  .reqs { white-space: pre-wrap; user-select: text; color: var(--text-2); margin: 6px 0 14px; overflow-wrap: anywhere; }
+  .pend { color: var(--amber); }
+  .fin { margin-bottom: 14px; }
+  .chat { display: flex; flex-direction: column; gap: 10px; user-select: text; }
+  .msg { align-self: flex-start; max-width: 85%; padding: 8px 12px; border-radius: 4px 14px 14px 14px; background: var(--surface-2); }
+  .msg.team { align-self: flex-end; border-radius: 14px 4px 14px 14px; background: var(--blue-soft); }
+  .msg p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .db { flex: 1; min-height: 0; overflow: auto; padding: 18px 20px 28px; }
   .small-v { font-size: 19px; }
   .range { width: 100%; accent-color: var(--blue); margin-top: 8px; }
   .tasks { display: flex; flex-direction: column; gap: 2px; }
-  .task { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px; }
+  .task { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 5px 6px; border-radius: 8px; }
+  .task .bare.grow { min-width: 200px; }
+  .checkbox:checked { animation: tick 0.24s var(--ease); }
+  @keyframes tick { 50% { transform: scale(1.3); } }
   .task:hover { background: var(--hover); }
   .task.sub { padding-left: 30px; }
   .bare { border: 0; background: transparent; outline: 0; height: 26px; padding: 0 4px; border-radius: 4px; }

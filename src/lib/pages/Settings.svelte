@@ -1,278 +1,296 @@
 <script lang="ts">
-  import { open as openDialog, save as saveDialog, ask } from "@tauri-apps/plugin-dialog";
   import { api, type Row } from "../api";
-  import { app, run, bump, setSetting, loadCategories, toast, entity } from "../state.svelte";
+  import { app, run, bump, setSetting } from "../state.svelte";
   import { upd, checkUpdates, download, installAndRestart, startAutoCheck } from "../updater.svelte";
-  import { bytes, dateTime, date, money } from "../fmt";
+  import { prefs, setPref, chime, desktopNotify } from "../prefs.svelte";
+  import { agent } from "../agent.svelte";
+  import { pickImage, removeImage } from "../images";
+  import { bytes, dateTime, date } from "../fmt";
   import Icon from "../components/Icon.svelte";
-  import Modal from "../components/Modal.svelte";
-  import EntityForm from "../components/EntityForm.svelte";
-  import ListInput from "../components/ListInput.svelte";
+  import Avatar from "../components/Avatar.svelte";
   import DiscordSettings from "../components/DiscordSettings.svelte";
   import ServerSettings from "../components/ServerSettings.svelte";
   import AiProvider from "../components/AiProvider.svelte";
+  import Team from "../components/settings/Team.svelte";
+  import Categories from "../components/settings/Categories.svelte";
+  import Data from "../components/settings/Data.svelte";
 
-  let tab = $state<string>(app.pageArgs.tab ?? "general");
-  let backups: Row[] = $state([]);
+  // Nombres de pestañas que usan el buscador y los indicadores.
+  const ALIAS: Record<string, string> = { general: "profile", schedule: "profile", ai: "integrations", updates: "app", data: "app", categories: "app" };
+  const SECTIONS: [string, string, string, string][] = [
+    ["profile", "Mi perfil", "user", "Quién eres y tu cuenta"],
+    ["look", "Apariencia", "palette", "Tema, color y movimiento"],
+    ["alerts", "Notificaciones", "bell", "Qué avisa y cómo suena"],
+    ["integrations", "Integraciones", "link", "Discord, Gemini y servidor"],
+    ["app", "Aplicación", "settings", "Versión y preferencias"],
+  ];
+  const wanted = app.pageArgs.tab ?? "profile";
+  let tab = $state<string>(ALIAS[wanted] ?? wanted);
+  $effect(() => {
+    const t = app.pageArgs.tab;
+    if (t) tab = ALIAS[t] ?? t;
+  });
+
+  let members: Row[] = $state([]);
+  let remote: any = $state(null);
   let ai: any = $state(null);
-  let key = $state("");
-  let check: any = $state(null);
-  let editCat: Row | null = $state(null);
-  let tpl: Row[] = $state([]);
+  let discord: any = $state(null);
   let releases: Row[] = $state([]);
   let relError = $state("");
-  let members: Row[] = $state([]);
-  let avail: Row[] = $state([]);
-  let availModal = $state(false);
+  let openLog = $state(false);
+  let current = $state("");
+  let next = $state("");
+  let again = $state("");
 
   $effect(() => {
     app.version;
-    if (tab === "data") api.call("backup_list").then((b) => (backups = b));
-    if (tab === "ai") api.call("ai_status").then((s) => (ai = s));
-    if (tab === "schedule") {
-      api.list("members", { limit: 50 }).then((p) => (members = p.rows.map((m) => ({ ...m, weekday_hours: [...(m.weekday_hours ?? [0, 0, 0, 0, 0, 0, 0])] }))));
-      api.list("availability", { limit: 100 }).then((p) => (avail = p.rows));
-    }
-    if (tab === "updates" && !releases.length && !relError) api.call("releases_history").then((r) => (releases = r)).catch((e) => (relError = String(e)));
+    api.list("members", { limit: 50 }).then((p) => (members = p.rows));
+    api.call("remote_info").then((r) => (remote = r)).catch(() => (remote = null));
+  });
+  $effect(() => {
+    app.version;
+    if (tab !== "integrations") return;
+    api.call("ai_quota").then((r) => (ai = r)).catch(() => {});
+    api.call("discord_status").then((r) => (discord = r)).catch(() => {});
+  });
+  $effect(() => {
+    if (openLog && !releases.length && !relError) api.call("releases_history").then((r) => (releases = r)).catch((e) => (relError = String(e)));
   });
 
-  async function set(k: string, v: unknown, msg = "Ajuste guardado") {
-    await run(setSetting(k, v), msg);
+  // «Soy»: lo recuerda este equipo; por defecto, la cuenta del servidor o el titular.
+  const me = $derived(
+    members.find((m) => m.id === prefs.me) ?? members.find((m) => m.name.toLowerCase() === remote?.username?.toLowerCase()) ?? members.find((m) => m.is_owner) ?? members[0],
+  );
+  const set = (k: string, v: unknown, msg = "Ajuste guardado") => run(setSetting(k, v), msg);
+  async function saveMember(data: Row) {
+    if (!me) return;
+    if ((await run(api.save("members", { id: me.id, ...data }), "Perfil guardado")) !== undefined) bump();
   }
-  async function saveMember(m: Row) {
-    const weekday_hours = m.weekday_hours.map((h: any) => Math.max(0, Math.min(24, Number(h) || 0)));
-    await run(api.save("members", { id: m.id, name: m.name, skills: m.skills, color: m.color, discord_id: m.discord_id?.trim() || null, max_week_hours: m.max_week_hours || null, weekday_hours }), "Integrante guardado");
-    bump();
+  async function changePassword() {
+    if (next !== again) return;
+    if ((await run(api.call("remote_password", { current, password: next }), "Contraseña cambiada")) !== undefined) current = next = again = "";
   }
-  async function addMember() {
-    await run(api.save("members", { name: "Nuevo integrante", weekday_hours: [4, 4, 4, 4, 4, 0, 0], color: "#2fbf71" }));
-    bump();
-  }
-  async function removeMember(m: Row) {
-    if (await ask(`¿Quitar a «${m.name}»? Sus tareas quedarán sin asignar.`, { title: "Quitar integrante", kind: "warning" })) {
-      await run(api.del("members", m.id));
-      bump();
-    }
-  }
-  async function backupNow() {
-    const p = await run(api.call<string>("backup_now"), "Copia de seguridad creada");
-    if (p) bump();
-  }
-  async function restore(path?: string) {
-    const p = path ?? (await openDialog({ title: "Restaurar copia", filters: [{ name: "Base de datos", extensions: ["db"] }] }));
-    if (!p) return;
-    if (!(await ask("Se reemplazarán los datos actuales por los de la copia. Antes se guardará automáticamente una copia del estado actual. ¿Continuar?", { title: "Restaurar copia de seguridad", kind: "warning" }))) return;
-    const safety = await run(api.call<string>("backup_restore", { path: p }));
-    if (safety !== undefined) { toast("Copia restaurada. Se guardó el estado anterior por si necesitas volver.", "ok"); setTimeout(() => location.reload(), 900); }
-  }
-  async function exportCsv(name: string) {
-    const p = await saveDialog({ title: "Exportar CSV", defaultPath: `${name}.csv`, filters: [{ name: "CSV", extensions: ["csv"] }] });
-    if (p) await run(api.call("export_csv", { entity: name, path: p }), "Exportado");
-  }
-  async function exportJson() {
-    const p = await saveDialog({ title: "Exportar todo a JSON", defaultPath: "MisterCommissions.json", filters: [{ name: "JSON", extensions: ["json"] }] });
-    if (p) await run(api.call("export_json", { path: p }), "Exportación completa guardada");
-  }
-  function openCat(c: Row) {
-    editCat = c;
-    tpl = (c.template ?? []).map((t: Row) => ({ title: t.title, hours: t.hours ?? "", weight: t.weight ?? "1", subtasks: [...(t.subtasks ?? [])] }));
-  }
-  async function catSaved(r: Row) {
-    await run(api.save("categories", { id: r.id, template: tpl.filter((t) => t.title.trim()).map((t) => ({ ...t, hours: t.hours || null, weight: t.weight || "1" })) }));
-    editCat = null;
-    await loadCategories();
-    toast("Categoría guardada", "ok");
-  }
-  async function delCat(c: Row) {
-    if (await ask(`¿Enviar la categoría «${c.name}» a la papelera? Las comisiones existentes la conservan.`, { title: "Eliminar categoría", kind: "warning" })) {
-      await run(api.del("categories", c.id), "Categoría enviada a la papelera");
-      editCat = null;
-      await loadCategories();
-    }
-  }
-  const DAYS = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"];
-  const SECTIONS: [string, string, string][] = [["general", "General", "settings"], ["schedule", "Equipo y horarios", "users"], ["categories", "Categorías", "layers"], ["ai", "Inteligencia artificial", "sparkles"], ["integrations", "Discord y servidor", "link"], ["data", "Datos y copias", "archive"], ["updates", "Actualizaciones", "refresh"]];
-  const EXPORTS = ["commissions", "clients", "payments", "refunds", "expenses", "time_entries", "quotes", "services", "calendar_events", "categories", "exchange_rates", "activity"];
+  const ACCENTS: [string, string, string][] = [["blue", "Azul", "#2f6bff"], ["sky", "Cielo", "#0a7cc4"], ["indigo", "Índigo", "#5553e6"], ["violet", "Violeta", "#7c4ddb"], ["teal", "Turquesa", "#087f79"]];
+  const ALERTS: [keyof typeof prefs, string, string][] = [
+    ["n_new", "Nuevas comisiones", "Cuando aparece un encargo que no habías visto."],
+    ["n_message", "Mensajes de clientes", "Cuando un cliente espera vuestra respuesta en Discord."],
+    ["n_due", "Entregas próximas", "Antes de la fecha de entrega, con la antelación que elijas."],
+    ["n_late", "Tareas atrasadas", "Una vez al día por cada entrega que ya pasó."],
+    ["n_reminder", "Recordatorios", "Los que creáis en el Calendario o pide el agente."],
+  ];
+  const SHORTCUTS: [string, string][] = [["Ctrl K", "Buscar y ejecutar acciones"], ["Ctrl N", "Nueva comisión"], ["Ctrl B", "Contraer la barra lateral"], ["Alt 1, 2, 3", "Resumen, Calendario, Calculadora"], ["Esc", "Cerrar el panel"]];
+  const BOT: Record<string, string> = { connected: "Conectado", connecting: "Conectando", reconnecting: "Reconectando", error: "Con error", off: "Apagado", restarting: "Reiniciando" };
 </script>
 
-<div class="page-head"><div><h1>Configuración</h1><p>MisterCommissions {app.info?.version}</p></div></div>
+<header class="head"><h1>Configuración</h1></header>
 
 <div class="set">
-  <nav class="snav">
-    {#each SECTIONS as [k, l, i]}<button class:on={tab === k} onclick={() => (tab = k)}><Icon name={i} />{l}{#if k === "updates" && upd.available}<span class="chip orange">nueva</span>{/if}</button>{/each}
+  <nav class="snav" aria-label="Secciones de configuración">
+    {#each SECTIONS as [k, l, i, d]}
+      <button class:on={tab === k} aria-current={tab === k ? "page" : undefined} onclick={() => (tab = k)}>
+        <Icon name={i} size={18} />
+        <span class="tx"><span>{l}</span><span class="d">{d}</span></span>
+        {#if k === "app" && upd.available}<span class="chip blue">Nueva</span>{/if}
+      </button>
+    {/each}
   </nav>
 
-  <div class="sbody">
-    {#if tab === "general"}
-      <div class="card col">
-        <label class="field"><span>Tu nombre o el de tu estudio (cotizaciones y saludo)</span><input class="input" value={app.settings.owner_name} onchange={(e) => set("owner_name", e.currentTarget.value)} /></label>
-        <div class="grid g2">
-          <label class="field"><span>Moneda de visualización</span><select class="select" value={app.settings.display_currency} onchange={(e) => set("display_currency", e.currentTarget.value)}><option>MXN</option><option>USD</option></select></label>
-          <label class="field"><span>Moneda predeterminada de comisiones nuevas</span><select class="select" value={app.settings.default_currency} onchange={(e) => set("default_currency", e.currentTarget.value)}><option>USD</option><option>MXN</option></select></label>
-          <label class="field"><span>Tema</span><select class="select" value={app.settings.theme} onchange={(e) => set("theme", e.currentTarget.value)}><option value="dark">Oscuro (AMOLED)</option><option value="light">Claro</option><option value="system">Según el sistema</option></select></label>
-          <label class="field"><span>Avisar de entregas con antelación (horas)</span><input class="input num" value={app.settings.reminder_hours} onchange={(e) => set("reminder_hours", Number(e.currentTarget.value))} /></label>
-        </div>
-        <label class="check"><input type="checkbox" class="toggle" checked={app.settings.notify} onchange={(e) => set("notify", e.currentTarget.checked)} />Notificaciones nativas de entregas próximas y atrasadas</label>
-        <label class="field"><span>Pie de cotizaciones (datos de pago, redes, términos generales)</span><textarea class="input" rows="3" value={app.settings.quote_footer} onchange={(e) => set("quote_footer", e.currentTarget.value)}></textarea></label>
-        <div class="sep"></div>
-        <div class="small muted">Atajos: <span class="kbd">Ctrl K</span> paleta de comandos · <span class="kbd">Ctrl N</span> nueva comisión · <span class="kbd">Ctrl B</span> barra lateral · <span class="kbd">Alt 1–0</span> secciones · <span class="kbd">Esc</span> cerrar panel</div>
-      </div>
-    {:else if tab === "schedule"}
-      <p class="small muted" style="margin: 0 0 10px">El planificador reparte las tareas según las habilidades y horas de cada integrante, sin sobrecargar a nadie. Un día con 0 h es descanso; los bloqueos (universidad, compromisos) se añaden en el Calendario.</p>
-      {#each members as m (m.id)}
-        <div class="card col" style="margin-bottom: 10px">
-          <div class="row"><input type="color" class="sw" bind:value={m.color} /><input class="input" style="max-width: 260px" bind:value={m.name} />{#if m.is_owner}<span class="chip blue">Titular</span>{/if}<span class="grow"></span>
-            {#if !m.is_owner}<button class="icon-btn danger" title="Quitar integrante" onclick={() => removeMember(m)}><Icon name="trash" size={14} /></button>{/if}</div>
-          <label class="field" style="max-width: 360px"><span>ID de usuario de Discord (reconoce sus mensajes y le permite usar los comandos)</span><input class="input mono" bind:value={m.discord_id} placeholder="Clic derecho en el usuario › Copiar ID" /></label>
-          <label class="field"><span>Habilidades y especialidades</span><ListInput bind:value={m.skills} placeholder="animación 2D, 3D, Minecraft, render, edición… y Enter" /></label>
-          <div class="days">{#each DAYS as d, i}<label class="field"><span>{d}</span><input class="input num" inputmode="decimal" bind:value={m.weekday_hours[i]} /></label>{/each}</div>
-          <div class="row"><label class="field" style="max-width: 200px"><span>Máximo por semana (h)</span><input class="input num" bind:value={m.max_week_hours} placeholder="suma de los días" /></label><span class="grow"></span>
-            <button class="btn primary" onclick={() => saveMember(m)}>Guardar</button></div>
-        </div>
-      {/each}
-      <button class="btn" onclick={addMember}><Icon name="plus" size={14} />Añadir integrante</button>
-      <div class="card col" style="margin-top: 14px">
-        <div class="row between"><h3 style="margin: 0">Disponibilidad temporal</h3><button class="btn sm" onclick={() => (availModal = true)}><Icon name="plus" size={13} />Añadir</button></div>
-        <p class="tiny muted" style="margin: 0">Límites puntuales («esta semana solo una hora al día»). El agente también los crea cuando se lo pides.</p>
-        {#each avail as a (a.id)}
-          <div class="kv"><span class="small">{members.find((m) => m.id === a.member_id)?.name ?? "Todo el equipo"} · {a.start_date} → {a.end_date} · <b>{a.hours_per_day} h/día</b>{a.note ? ` · ${a.note}` : ""}</span>
-            <button class="icon-btn danger" title="Quitar" onclick={async () => { await run(api.del("availability", a.id)); bump(); }}><Icon name="trash" size={13} /></button></div>
-        {:else}<p class="small muted">Sin límites temporales.</p>{/each}
-      </div>
-      <div class="card col" style="margin-top: 14px">
-        <h3 style="margin: 0">Margen de planificación</h3>
-        <label class="field" style="max-width: 360px"><span>Tiempo extra reservado para render, revisiones e imprevistos (%)</span><input class="input num" value={app.settings.buffer_pct} onchange={(e) => set("buffer_pct", Number(e.currentTarget.value))} /></label>
-      </div>
-    {:else if tab === "categories"}
-      <div class="row between" style="margin-bottom: 10px"><span class="small muted">Precio base, duración estimada, color, icono, complementos y plantilla de producción por categoría.</span>
-        <button class="btn primary sm" onclick={() => openCat({ template: [] })}><Icon name="plus" size={14} />Nueva categoría</button></div>
-      <div class="cats">
-        {#each app.categories as c (c.id)}
-          <button class="cat" onclick={() => openCat(c)}>
-            <i style="background: {c.color ?? 'var(--muted)'}"><Icon name={c.icon ?? "dot"} size={14} /></i>
-            <span class="col" style="gap: 0; min-width: 0"><b class="ellipsis">{c.name}</b><span class="tiny muted">{c.template.length} tareas · {c.base_price ? money(c.base_price, c.currency) : "sin precio base"}{c.est_hours ? ` · ${c.est_hours} h` : ""}</span></span>
-          </button>
-        {/each}
-      </div>
-    {:else if tab === "ai"}
-      <AiProvider />
-      <div class="card col" style="margin-top: 12px">
-        <h3 style="margin: 0">Agente administrador</h3>
-        <div class="grid g2">
-          <label class="field"><span>Nivel de autonomía</span><select class="select" value={app.settings.autonomy} onchange={(e) => set("autonomy", e.currentTarget.value)}>
-            <option value="automatic">Automático (recomendado)</option><option value="supervised">Supervisado: aprueba el plan de una vez</option><option value="assisted">Asistido: confirma cada acción</option></select></label>
-          <label class="check" style="align-self: end"><input type="checkbox" class="toggle" checked={app.settings.agent_daily_summary} onchange={(e) => set("agent_daily_summary", e.currentTarget.checked)} />Resumen diario redactado al abrir (solo si cambian los datos)</label>
-        </div>
-        <p class="tiny muted" style="margin: 0">Incluso en automático, cancelar comisiones, cambiar precios acordados o fechas prometidas espera tu aprobación. El agente no puede borrar datos, confirmar pagos, enviar mensajes, ejecutar SQL ni acceder a archivos.</p>
-        <p class="tiny muted">Las solicitudes usan JSON Schema (CommissionExtractionV1), respuestas limitadas, caché local de resultados idénticos y lotes con debounce para gastar la mínima cuota.</p>
-      </div>
-    {:else if tab === "integrations"}
-      <ServerSettings />
-      <div style="height: 12px"></div>
-      <DiscordSettings />
-      <div class="card col" style="margin-top: 12px">
-        <h3 style="margin: 0">VGen, Gmail y Google Calendar</h3>
-        <p class="small muted" style="margin: 0">VGen no ofrece una API pública autorizada, y Gmail/Google Calendar requieren una app OAuth propia en Google Cloud. Mientras tanto, pega solicitudes y correos en el Inbox (o importa archivos .eml/.txt) y exporta tu calendario en ICS desde Calendario.</p>
-      </div>
-    {:else if tab === "data"}
-      <div class="card col">
-        <div class="row between"><h3 style="margin: 0">Copias de seguridad</h3>
-          <div class="row"><button class="btn sm" onclick={() => restore()}><Icon name="upload" size={14} />Restaurar desde archivo…</button><button class="btn primary sm" onclick={backupNow}><Icon name="download" size={14} />Crear copia ahora</button></div></div>
-        <p class="small muted" style="margin: 0">Se crea una copia automática al día (se conservan 30) y otra antes de cada migración o restauración. Datos en <button class="lnk mono" onclick={() => run(api.call("open_data_dir"))}>{app.info?.data_dir}</button> · {bytes(app.info?.db_size)}</p>
-        <div class="blist">
-          {#each backups as b (b.path)}
-            <div class="kv"><span class="mono small ellipsis">{b.name}</span><span class="row small">{bytes(b.size)}<button class="btn sm" onclick={() => restore(b.path)}>Restaurar</button></span></div>
-          {:else}<p class="small muted">Aún no hay copias.</p>{/each}
-        </div>
-      </div>
-      <div class="card col" style="margin-top: 12px">
-        <h3 style="margin: 0">Exportar</h3>
-        <div class="row wrap">{#each EXPORTS as e}<button class="btn sm" onclick={() => exportCsv(e)}>{entity(e)?.label ?? e} · CSV</button>{/each}</div>
-        <div><button class="btn" onclick={exportJson}><Icon name="download" size={14} />Exportar todo (JSON)</button></div>
-        <p class="tiny muted">Las exportaciones no incluyen tu API key.</p>
-      </div>
-    {:else if tab === "updates"}
-      <div class="card col">
-        <div class="grid g3">
-          <div class="kpi"><span class="label">Versión instalada</span><span class="value">{app.info?.version}</span></div>
-          <div class="kpi"><span class="label">Última versión disponible</span><span class="value">{upd.available?.version ?? (upd.upToDate ? app.info?.version : "—")}</span></div>
-          <div class="kpi"><span class="label">Última comprobación</span><span class="value" style="font-size: 15px">{upd.lastCheck ? dateTime(upd.lastCheck) : "nunca"}</span></div>
-        </div>
-        {#if upd.error}<div class="alert red small">{upd.error}</div>{/if}
-        {#if upd.upToDate && !upd.available}<div class="alert green small">Tienes la versión más reciente.</div>{/if}
-        {#if upd.available}
-          <div class="alert blue small col" style="align-items: flex-start; gap: 4px"><b>MisterCommissions {upd.available.version}{upd.available.date ? ` · ${date(upd.available.date.slice(0, 10))}` : ""}</b>{#if upd.available.notes}<span class="pre">{upd.available.notes.replace(/^#+ .*$/gm, "").trim()}</span>{/if}</div>
+  {#key tab}
+    <div class="sbody fade-in">
+      {#if tab === "profile"}
+        {#if me}
+          <section class="panel-s">
+            <div class="who">
+              <button class="photo" onclick={() => pickImage("member", me.id)} title="Cambiar foto" aria-label="Cambiar foto de perfil">
+                <Avatar id={me.id} name={me.name} color={me.color} version={String(app.version + 1)} size={84} />
+                <span class="cam"><Icon name="camera" size={15} /></span>
+              </button>
+              <div class="col grow">
+                <label class="field"><span>Tu nombre</span><input class="input" value={me.name} onchange={(e) => e.currentTarget.value.trim() && saveMember({ name: e.currentTarget.value.trim() })} /></label>
+                <button class="lnk" onclick={() => removeImage("member", me.id)}>Quitar foto</button>
+              </div>
+            </div>
+            <div class="opt">
+              <div class="what"><b>Quién usa este equipo</b><span>Elige tu perfil; cada computadora recuerda el suyo.</span></div>
+              <select class="select" style="width: 200px" value={me.id} onchange={(e) => setPref("me", Number(e.currentTarget.value))}>{#each members as m (m.id)}<option value={m.id}>{m.name}</option>{/each}</select>
+            </div>
+            <div class="opt">
+              <div class="what"><b>Tu color</b><span>Te identifica en tarjetas y calendario.</span></div>
+              <input type="color" class="sw" value={me.color ?? "#2f6bff"} onchange={(e) => saveMember({ color: e.currentTarget.value })} aria-label="Tu color" />
+            </div>
+          </section>
         {/if}
-        {#if upd.downloading || upd.downloaded}
-          <div class="col" style="gap: 4px"><div class="progress"><i style="width: {upd.downloaded ? 100 : upd.total ? (upd.received / upd.total) * 100 : 5}%"></i></div>
-            <span class="tiny muted">{upd.downloaded ? "Descargada y verificada (firma Ed25519)" : `${bytes(upd.received)}${upd.total ? ` de ${bytes(upd.total)}` : ""}`}</span></div>
-        {/if}
-        <div class="row wrap">
-          <button class="btn" disabled={upd.checking} onclick={() => checkUpdates(true)}><Icon name="refresh" size={14} />{upd.checking ? "Buscando…" : "Buscar actualizaciones"}</button>
-          <button class="btn" disabled={!upd.available || upd.downloading || upd.downloaded} onclick={download}><Icon name="download" size={14} />Descargar e instalar</button>
-          <button class="btn primary" disabled={!upd.available} onclick={installAndRestart}><Icon name="refresh" size={14} />Reiniciar y actualizar</button>
+        <section class="panel-s">
+          <h2>Cuenta</h2>
+          {#if remote?.mode === "remote"}
+            <div class="opt"><div class="what"><b>{remote.username}</b><span>Sesión iniciada en {remote.url}</span></div></div>
+            <details class="inline">
+              <summary class="btn sm">Cambiar contraseña</summary>
+              <form class="col pass" onsubmit={(e) => { e.preventDefault(); changePassword(); }}>
+                <label class="field"><span>Contraseña actual</span><input class="input" type="password" autocomplete="current-password" bind:value={current} /></label>
+                <label class="field"><span>Contraseña nueva (10 caracteres o más)</span><input class="input" type="password" autocomplete="new-password" bind:value={next} /></label>
+                <label class="field"><span>Repite la nueva</span><input class="input" type="password" autocomplete="new-password" bind:value={again} /></label>
+                {#if again && next !== again}<span class="small warn">Las contraseñas no coinciden.</span>{/if}
+                <div><button class="btn primary" disabled={!current || next.length < 10 || next !== again}>Guardar contraseña</button></div>
+              </form>
+            </details>
+          {:else}
+            <div class="opt"><div class="what"><b>Modo local</b><span>Los datos viven en este equipo y no hay cuenta. Para compartirlos, conecta el servidor en Integraciones.</span></div>
+              <button class="btn sm" onclick={() => (tab = "integrations")}>Conectar</button></div>
+          {/if}
+          <div class="opt">
+            <div class="what"><b>Nombre del estudio</b><span>Aparece en el saludo y en las cotizaciones.</span></div>
+            <input class="input" style="width: 240px" value={app.settings.owner_name} onchange={(e) => set("owner_name", e.currentTarget.value)} aria-label="Nombre del estudio" />
+          </div>
+        </section>
+        <details class="adv"><summary>Equipo, horarios y disponibilidad</summary><div class="in"><Team /></div></details>
+
+      {:else if tab === "look"}
+        <section class="panel-s">
+          <div class="opt">
+            <div class="what"><b>Tema</b><span>Oscuro usa negro puro, ideal para pantallas OLED.</span></div>
+            <div class="seg">{#each [["dark", "Oscuro"], ["light", "Claro"], ["system", "Sistema"]] as [k, l]}<button class:on={app.settings.theme === k} onclick={() => set("theme", k)}>{l}</button>{/each}</div>
+          </div>
+          <div class="opt">
+            <div class="what"><b>Color de acento</b></div>
+            <div class="row">{#each ACCENTS as [k, l, hex]}<button class="accent" class:on={prefs.accent === k} style="--c: {hex}" title={l} aria-label={l} aria-pressed={prefs.accent === k} onclick={() => setPref("accent", k)}></button>{/each}</div>
+          </div>
+          <div class="opt">
+            <div class="what"><b>Tamaño de interfaz</b><span>Se suma al escalado de Windows.</span></div>
+            <div class="row range"><input class="slider" type="range" min="80" max="130" step="5" value={prefs.scale} aria-label="Tamaño de interfaz" onchange={(e) => setPref("scale", Number(e.currentTarget.value))} /><span class="num">{prefs.scale} %</span></div>
+          </div>
+        </section>
+        <section class="panel-s">
+          <div class="opt"><div class="what"><b>Animaciones</b><span>Transiciones al cambiar de sección, filtrar o abrir paneles.</span></div>
+            <input type="checkbox" class="toggle" aria-label="Animaciones" checked={prefs.animations} onchange={(e) => setPref("animations", e.currentTarget.checked)} /></div>
+          <div class="opt"><div class="what"><b>Movimiento reducido</b><span>Conserva los fundidos y quita desplazamientos y escalas.</span></div>
+            <input type="checkbox" class="toggle" aria-label="Movimiento reducido" disabled={!prefs.animations} checked={prefs.reduced} onchange={(e) => setPref("reduced", e.currentTarget.checked)} /></div>
+        </section>
+
+      {:else if tab === "alerts"}
+        <section class="panel-s">
+          <div class="opt"><div class="what"><b>Notificaciones de escritorio</b><span>Avisos de Windows mientras la aplicación está abierta.</span></div>
+            <input type="checkbox" class="toggle" aria-label="Notificaciones de escritorio" checked={app.settings.notify} onchange={(e) => set("notify", e.currentTarget.checked)} /></div>
+          <div class="opt"><div class="what"><b>Efectos de sonido</b><span>Un aviso breve cuando llega algo nuevo.</span></div>
+            <input type="checkbox" class="toggle" aria-label="Efectos de sonido" checked={prefs.sound} onchange={(e) => { setPref("sound", e.currentTarget.checked); if (prefs.sound) chime(); }} /></div>
+          <div class="opt"><div class="what"><b>Volumen</b></div>
+            <div class="row range"><input class="slider" type="range" min="0" max="100" step="5" aria-label="Volumen" disabled={!prefs.sound} value={prefs.volume} onchange={(e) => { setPref("volume", Number(e.currentTarget.value)); chime(); }} /><span class="num">{prefs.volume} %</span></div></div>
+          <div class="opt"><div class="what"><b>Probar</b></div><button class="btn sm" onclick={() => { desktopNotify("MisterCommissions", "Así se verá un aviso."); if (prefs.sound) chime(); }}>Enviar aviso de prueba</button></div>
+        </section>
+        <section class="panel-s">
+          <h2>Qué avisa</h2>
+          {#each ALERTS as [k, l, d]}
+            <div class="opt"><div class="what"><b>{l}</b><span>{d}</span></div>
+              <input type="checkbox" class="toggle" aria-label={l} checked={!!prefs[k]} onchange={(e) => setPref(k, e.currentTarget.checked as never)} /></div>
+          {/each}
+          <div class="opt"><div class="what"><b>Antelación de las entregas</b></div>
+            <select class="select" style="width: 160px" value={String(app.settings.reminder_hours)} onchange={(e) => set("reminder_hours", Number(e.currentTarget.value))}>
+              {#each [[24, "1 día antes"], [48, "2 días antes"], [72, "3 días antes"], [168, "1 semana antes"]] as [v, l]}<option value={String(v)}>{l}</option>{/each}
+              {#if ![24, 48, 72, 168].includes(Number(app.settings.reminder_hours))}<option value={String(app.settings.reminder_hours)}>{app.settings.reminder_hours} horas</option>{/if}
+            </select></div>
+        </section>
+
+      {:else if tab === "integrations"}
+        <div class="tiles">
+          <div><span class="muted small">Discord</span><b>{BOT[discord?.bot?.state] ?? "Apagado"}</b><span class="muted tiny">{discord ? `${discord.open} ${discord.open === 1 ? "ticket abierto" : "tickets abiertos"}` : ""}</span></div>
+          <div><span class="muted small">Gemini</span><b>{!ai || ai.status === "unavailable" ? "Sin configurar" : ai.status === "paused" ? "En pausa" : ai.status === "exhausted" ? "Sin cuota hoy" : "Disponible"}</b><span class="muted tiny">{ai?.status === "ok" ? `${ai.remaining} solicitudes hoy` : ""}</span></div>
+          <div><span class="muted small">Sincronización</span><b>{remote?.mode === "remote" ? "Servidor del equipo" : "Solo este equipo"}</b><span class="muted tiny">{remote?.last_sync ? `Última ${dateTime(remote.last_sync)}` : ""}</span></div>
         </div>
-        <label class="check"><input type="checkbox" class="toggle" checked={app.settings.update_auto_check} onchange={async (e) => { await set("update_auto_check", e.currentTarget.checked); startAutoCheck(); }} />Buscar actualizaciones automáticamente (al iniciar y cada 6 horas)</label>
-        <label class="check"><input type="checkbox" class="toggle" checked={app.settings.update_auto_download} onchange={(e) => set("update_auto_download", e.currentTarget.checked)} />Descargar actualizaciones automáticamente</label>
-        <p class="tiny muted">Las actualizaciones se descargan por HTTPS desde GitHub Releases y se verifican criptográficamente antes de instalarse. Tu base de datos, adjuntos, ajustes y API key viven fuera de la carpeta de instalación y nunca se modifican al actualizar.</p>
-      </div>
-      <div class="card col" style="margin-top: 12px">
-        <h3 style="margin: 0">Historial de cambios</h3>
-        {#if relError}<p class="small muted">{relError}</p>{/if}
-        {#each releases as r}
-          <div class="rel"><b>{r.version}</b> <span class="tiny muted">{r.date ? date(r.date.slice(0, 10)) : ""}</span>{#if r.notes}<div class="pre small">{r.notes.replace(/^#+ .*$/gm, "").trim()}</div>{/if}</div>
-        {:else}{#if !relError}<p class="small muted">Cargando…</p>{/if}{/each}
-      </div>
-    {/if}
-  </div>
+        <details class="adv" open={wanted === "integrations" && remote?.mode !== "remote"}><summary>Servidor del equipo</summary><div class="in"><ServerSettings /></div></details>
+        <details class="adv"><summary>Discord</summary><div class="in"><DiscordSettings /></div></details>
+        <details class="adv" open={wanted === "ai"}>
+          <summary>Gemini y agente{#if agent.status && !agent.status.has_key}<span class="chip amber">Falta la clave</span>{/if}</summary>
+          <div class="in">
+            <AiProvider />
+            <div class="opt"><div class="what"><b>Autonomía del agente</b><span>Cancelar, cambiar precios o fechas prometidas siempre espera vuestra aprobación.</span></div>
+              <select class="select" style="width: 220px" value={app.settings.autonomy} onchange={(e) => set("autonomy", e.currentTarget.value)}>
+                <option value="automatic">Automático (recomendado)</option><option value="supervised">Aprobar el plan completo</option><option value="assisted">Confirmar cada acción</option></select></div>
+            <div class="opt"><div class="what"><b>Resumen diario redactado</b><span>Solo consume cuota si cambiaron los datos.</span></div>
+              <input type="checkbox" class="toggle" aria-label="Resumen diario redactado" checked={app.settings.agent_daily_summary} onchange={(e) => set("agent_daily_summary", e.currentTarget.checked)} /></div>
+          </div>
+        </details>
+        <details class="adv"><summary>VGen, Gmail y Google Calendar</summary><div class="in"><p class="small muted">VGen no ofrece una API pública autorizada, y Gmail y Google Calendar requieren una app OAuth propia. Mientras tanto, pega solicitudes en la bandeja de entrada y exporta el calendario en ICS desde Calendario.</p></div></details>
+
+      {:else}
+        <section class="panel-s">
+          <div class="opt">
+            <div class="what"><b>MisterCommissions {app.info?.version}</b>
+              <span>{upd.available ? `La versión ${upd.available.version} está disponible.` : upd.upToDate ? "Tienes la versión más reciente." : upd.lastCheck ? `Última comprobación: ${dateTime(upd.lastCheck)}` : "Aún no se ha buscado."}</span></div>
+            {#if upd.available}<button class="btn primary" disabled={upd.downloading} onclick={upd.downloaded ? installAndRestart : download}>{upd.downloaded ? "Reiniciar y actualizar" : upd.downloading ? "Descargando" : "Descargar"}</button>
+            {:else}<button class="btn" disabled={upd.checking} onclick={() => checkUpdates(true)}><Icon name="refresh" size={14} />{upd.checking ? "Buscando" : "Buscar actualizaciones"}</button>{/if}
+          </div>
+          {#if upd.error}<div class="alert red small">{upd.error}</div>{/if}
+          {#if upd.downloading}<div class="progress"><i style="width: {upd.total ? (upd.received / upd.total) * 100 : 5}%"></i></div><span class="tiny muted">{bytes(upd.received)}{upd.total ? ` de ${bytes(upd.total)}` : ""}</span>{/if}
+          {#if upd.available?.notes}<p class="small pre">{upd.available.notes.replace(/^#+ .*$/gm, "").trim()}</p>{/if}
+          <div class="opt"><div class="what"><b>Buscar automáticamente</b><span>Al abrir y cada 6 horas.</span></div>
+            <input type="checkbox" class="toggle" aria-label="Buscar actualizaciones automáticamente" checked={app.settings.update_auto_check} onchange={async (e) => { await set("update_auto_check", e.currentTarget.checked); startAutoCheck(); }} /></div>
+          <div class="opt"><div class="what"><b>Descargar automáticamente</b><span>La instalación siempre espera a que reinicies.</span></div>
+            <input type="checkbox" class="toggle" aria-label="Descargar actualizaciones automáticamente" checked={app.settings.update_auto_download} onchange={(e) => set("update_auto_download", e.currentTarget.checked)} /></div>
+        </section>
+        <section class="panel-s">
+          <h2>Preferencias generales</h2>
+          <div class="opt"><div class="what"><b>Moneda de visualización</b></div>
+            <select class="select" style="width: 120px" value={app.settings.display_currency} onchange={(e) => set("display_currency", e.currentTarget.value)}><option>MXN</option><option>USD</option></select></div>
+          <div class="opt"><div class="what"><b>Moneda de comisiones nuevas</b></div>
+            <select class="select" style="width: 120px" value={app.settings.default_currency} onchange={(e) => set("default_currency", e.currentTarget.value)}><option>USD</option><option>MXN</option></select></div>
+        </section>
+        <section class="panel-s">
+          <h2>Atajos de teclado</h2>
+          {#each SHORTCUTS as [k, l]}<div class="opt"><div class="what">{l}</div><span class="kbd">{k}</span></div>{/each}
+        </section>
+        <details class="adv"><summary>Cotizaciones</summary><div class="in"><label class="field"><span>Pie de cotizaciones: datos de pago, redes y términos</span><textarea class="input" rows="3" value={app.settings.quote_footer} onchange={(e) => set("quote_footer", e.currentTarget.value)}></textarea></label></div></details>
+        <details class="adv"><summary>Tipos de comisión y plantillas</summary><div class="in"><Categories /></div></details>
+        <details class="adv"><summary>Datos, copias y exportación</summary><div class="in"><Data /></div></details>
+        <details class="adv" ontoggle={(e) => (openLog = e.currentTarget.open)}>
+          <summary>Historial de cambios</summary>
+          <div class="in">
+            {#if relError}<p class="small muted">{relError}</p>{/if}
+            {#each releases as r}<div class="rel"><b>{r.version}</b> <span class="tiny muted">{r.date ? date(r.date.slice(0, 10)) : ""}</span>{#if r.notes}<div class="pre small">{r.notes.replace(/^#+ .*$/gm, "").trim()}</div>{/if}</div>
+            {:else}{#if !relError}<p class="small muted">Cargando</p>{/if}{/each}
+          </div>
+        </details>
+      {/if}
+    </div>
+  {/key}
 </div>
 
-<Modal open={editCat !== null} title={editCat?.id ? `Categoría · ${editCat.name}` : "Nueva categoría"} width={760} onclose={() => (editCat = null)}>
-  {#if editCat}
-    <EntityForm name="categories" value={editCat} defaults={{ color: "#2f6bff", icon: "dot" }} oncancel={() => (editCat = null)} onsaved={catSaved}>
-      {#snippet extra()}
-        <h3>Plantilla de producción</h3>
-        <p class="tiny muted" style="margin: 0 0 8px">Se aplica automáticamente al crear una comisión de esta categoría. El peso define cuánto aporta cada tarea al progreso.</p>
-        {#each tpl as t, i}
-          <div class="tpl">
-            <input class="input" placeholder="Tarea" bind:value={t.title} />
-            <input class="input num" placeholder="h" title="Duración (h)" bind:value={t.hours} />
-            <input class="input num" placeholder="peso" title="Peso" bind:value={t.weight} />
-            <button type="button" class="icon-btn" title="Subir" disabled={i === 0} onclick={() => { const x = [...tpl]; [x[i - 1], x[i]] = [x[i], x[i - 1]]; tpl = x; }}>↑</button>
-            <button type="button" class="icon-btn danger" onclick={() => (tpl = tpl.filter((_, j) => j !== i))}><Icon name="x" size={14} /></button>
-            <div class="subs"><ListInput bind:value={t.subtasks} placeholder="Subtareas (Enter para añadir)" /></div>
-          </div>
-        {/each}
-        <button type="button" class="btn sm" onclick={() => (tpl = [...tpl, { title: "", hours: "", weight: "1", subtasks: [] }])}><Icon name="plus" size={13} />Tarea</button>
-      {/snippet}
-    </EntityForm>
-    {#if editCat.id}<button class="btn danger sm" style="margin-top: 8px" onclick={() => delCat(editCat!)}><Icon name="trash" size={14} />Eliminar categoría</button>{/if}
-  {/if}
-</Modal>
-
-<Modal bind:open={availModal} title="Disponibilidad temporal">
-  <EntityForm name="availability" oncancel={() => (availModal = false)} onsaved={() => { availModal = false; bump(); }} />
-</Modal>
-
 <style>
-  .sw { width: 30px; height: 30px; padding: 0; border: 1px solid var(--line-strong); border-radius: 8px; background: none; cursor: pointer; flex: none; }
-  .set { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; }
-  .snav { display: flex; flex-direction: column; gap: 2px; position: sticky; top: 0; }
-  .snav button { display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); cursor: pointer; text-align: left; }
+  .head { margin-bottom: 18px; }
+  .set { display: grid; grid-template-columns: 248px minmax(0, 1fr); gap: 24px; align-items: start; }
+  .snav { display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; min-width: 0; }
+  .snav button { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 8px 12px; border: 0; border-radius: 12px; background: transparent; color: var(--text-2); cursor: pointer; text-align: left; transition: background-color 0.16s var(--ease), color 0.16s var(--ease); }
   .snav button:hover { background: var(--hover); }
-  .snav button.on { background: var(--active); color: var(--text); font-weight: 700; }
-  .sbody { min-width: 0; max-width: 860px; }
-  .days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
-  .cats { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
-  .cat { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: inherit; text-align: left; cursor: pointer; font: inherit; }
-  .cat:hover { border-color: var(--line-strong); }
-  .cat i { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: #fff; flex: none; }
-  .tpl { display: grid; grid-template-columns: 1fr 64px 64px 28px 28px; gap: 6px; align-items: center; margin-bottom: 8px; }
-  .subs { grid-column: 1 / -1; padding-left: 18px; }
-  .kv { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
-  .blist { max-height: 320px; overflow: auto; }
-  .lnk { all: unset; cursor: pointer; color: var(--blue-2); }
+  .snav button.on { background: var(--surface-2); color: var(--text); }
+  .snav button.on :global(svg) { color: var(--blue-2); }
+  .tx { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+  .tx > span:first-child { font-weight: 600; }
+  .d { font-size: 12px; color: var(--muted); }
+  .sbody { min-width: 0; max-width: 780px; }
+  .who { display: flex; align-items: center; gap: 20px; padding: 16px 0; }
+  .photo { position: relative; padding: 0; border: 0; background: none; cursor: pointer; border-radius: 50%; flex: none; }
+  .cam { position: absolute; right: -2px; bottom: -2px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--elevated); border: 1px solid var(--line-strong); }
+  .lnk { align-self: flex-start; border: 0; background: none; padding: 0; color: var(--muted); font-size: 12.5px; cursor: pointer; }
+  .lnk:hover { color: var(--text); }
+  .sw { width: 40px; height: 32px; padding: 0; border: 1px solid var(--line-strong); border-radius: 9px; background: none; cursor: pointer; }
+  .inline { padding: 4px 0 12px; }
+  .inline summary { list-style: none; }
+  .pass { max-width: 360px; padding-top: 12px; gap: 10px; }
+  .warn { color: var(--amber); }
+  .accent { width: 30px; height: 30px; border-radius: 50%; border: 3px solid var(--surface); background: var(--c); cursor: pointer; box-shadow: 0 0 0 1px var(--line-strong); transition: box-shadow 0.15s var(--ease), transform 0.1s var(--ease); }
+  .accent.on { box-shadow: 0 0 0 2px var(--text); }
+  .accent:active { transform: scale(0.92); }
+  .range { width: 240px; }
+  .range .num { width: 48px; text-align: right; }
+  .tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tiles div { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 14px 16px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--surface); }
+  .tiles b { font-family: var(--display); font-size: 18px; font-weight: 600; }
   .pre { white-space: pre-wrap; }
   .rel { padding: 8px 0; border-bottom: 1px solid var(--line); }
-  @media (max-width: 1000px) { .set { grid-template-columns: 1fr; } .days { grid-template-columns: repeat(4, 1fr); } }
+  @media (max-width: 1040px) {
+    .set { grid-template-columns: minmax(0, 1fr); }
+    .snav { flex-direction: row; flex-wrap: wrap; position: static; }
+    .snav button { min-height: 38px; }
+    .d { display: none; }
+    .opt { flex-wrap: wrap; }
+  }
 </style>

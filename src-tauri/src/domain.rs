@@ -246,6 +246,9 @@ pub fn after_save(conn: &Connection, e: &Entity, id: i64, insert: bool) -> R<()>
 }
 
 pub fn before_purge(conn: &Connection, e: &Entity, row: &Value) -> R<()> {
+    if let Some(kind) = match e.name { "commissions" => Some("commission"), "members" => Some("member"), _ => None } {
+        conn.execute("DELETE FROM images WHERE kind = ? AND ref_id = ?", rusqlite::params![kind, row["id"].as_i64().unwrap_or(0)])?;
+    }
     if e.name == "commissions" {
         let id = row["id"].as_i64().unwrap_or(0);
         let n: i64 = conn.query_row(

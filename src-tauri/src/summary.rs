@@ -6,7 +6,7 @@ use crate::{production, schema, settings};
 use chrono::{Duration, NaiveDate};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 fn label(code: &str) -> String {
     schema::STATUS.iter().find(|s| s.0 == code).map(|s| s.1.to_string()).unwrap_or_else(|| code.to_string())
@@ -149,6 +149,57 @@ pub fn summary(conn: &Connection, today: NaiveDate, since: Option<&str>) -> R<Va
             add(*id, 65, json!({"kind": "change", "text": "Revisar los cambios que pidió el cliente"}));
         }
     }
+    // Entregas que ya vencieron (o vencen hoy): siempre son asunto de hoy, aunque no haya horas planificadas.
+    for (id, c) in comms.iter().filter(|(_, c)| open(&c.2)) {
+        if let Some(d) = c.3.as_deref().and_then(schema::parse_date).filter(|d| *d <= today) {
+            let n = (today - d).num_days();
+            let text = if n == 0 { "Entregar hoy".to_string() } else { format!("Entregar: la fecha pasó hace {n} {}", if n == 1 { "día" } else { "días" }) };
+            add(*id, 75, json!({"kind": "late", "text": text}));
+        }
+    }
+    // Tareas sin terminar de las comisiones abiertas, separadas: ahora, más adelante o bloqueadas.
+    let blocked_commission: HashSet<i64> = {
+        let mut q = conn.prepare(
+            "SELECT id FROM commissions WHERE deleted_at IS NULL AND (awaiting_client = 1 OR materials = 'missing' OR status IN ('paused','awaiting_payment','pending_confirmation'))",
+        )?;
+        let v = q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        v
+    };
+    let start_of: HashMap<i64, NaiveDate> = plan.tasks.iter().filter_map(|t| Some((t.id, t.start?))).collect();
+    let mut task_state: HashMap<i64, &'static str> = HashMap::new();
+    let (mut now_tasks, mut later_tasks, mut blocked_tasks) = (0, 0, 0);
+    let mut pending_of: HashMap<i64, (i64, i64)> = HashMap::new();
+    let mut q = conn.prepare(
+        "SELECT t.id, t.commission_id, t.done, t.due_date, EXISTS(SELECT 1 FROM tasks d WHERE d.id = t.depends_on AND d.done = 0)
+         FROM tasks t JOIN commissions c ON c.id = t.commission_id WHERE c.deleted_at IS NULL AND c.archived = 0 AND t.parent_id IS NULL",
+    )?;
+    for r in q.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, bool>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, bool>(4)?)))? {
+        let (id, cid, done, due, waits) = r?;
+        let e = pending_of.entry(cid).or_default();
+        e.1 += 1;
+        if done || !comms.get(&cid).is_some_and(|c| open(&c.2)) {
+            continue;
+        }
+        e.0 += 1;
+        let due_soon = due.as_deref().and_then(schema::parse_date).is_some_and(|d| d <= today + Duration::days(1));
+        let state = if blocked_commission.contains(&cid) || waits {
+            blocked_tasks += 1;
+            "blocked"
+        } else if due_soon || start_of.get(&id).is_some_and(|s| *s <= today) {
+            now_tasks += 1;
+            "now"
+        } else {
+            later_tasks += 1;
+            "later"
+        };
+        task_state.insert(id, state);
+    }
+    let done_tasks: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM tasks t JOIN commissions c ON c.id = t.commission_id WHERE c.deleted_at IS NULL AND c.archived = 0 AND t.parent_id IS NULL AND t.done = 1",
+        [],
+        |r| r.get(0),
+    )?;
+
     // Trabajo de producción de los próximos 7 días (del planificador).
     let horizon = today + Duration::days(7);
     let mut q = conn.prepare("SELECT id, name, color FROM members WHERE deleted_at IS NULL")?;
@@ -159,7 +210,8 @@ pub fn summary(conn: &Connection, today: NaiveDate, since: Option<&str>) -> R<Va
         let start = t.start.unwrap_or(today);
         let urg = if late.get(&t.commission_id) == Some(&true) { 80 } else if start <= today { 55 } else { 30 - (start - today).num_days().min(7) };
         add(t.commission_id, urg, json!({"kind": "task", "id": t.id, "text": t.title, "member": m.map(|m| m.0.clone()), "color": m.and_then(|m| m.1.clone()),
-            "hours": t.hours, "when": if start <= today { "hoy".to_string() } else { day(&start.to_string()) }}));
+            "hours": t.hours, "when": if start <= today { "hoy".to_string() } else { day(&start.to_string()) },
+            "bucket": task_state.get(&t.id).copied().unwrap_or(if start <= today { "now" } else { "later" })}));
     }
 
     // Orden: urgencia y entrega más cercana.
@@ -177,16 +229,78 @@ pub fn summary(conn: &Connection, today: NaiveDate, since: Option<&str>) -> R<Va
     out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1["days_left"].as_i64().unwrap_or(999).cmp(&b.1["days_left"].as_i64().unwrap_or(999))));
     let todo: Vec<Value> = out.into_iter().map(|x| x.1).collect();
 
-    // Comisiones (activas y finalizadas) con su próxima acción.
-    let next_of: HashMap<i64, String> = todo
+    // Lo de hoy: una acción por comisión, en orden de urgencia; nunca tareas futuras ni bloqueadas.
+    let immediate = |i: &Value| i["bucket"] != "later" && i["bucket"] != "blocked";
+    let focus: Vec<Value> = todo
         .iter()
-        .filter_map(|g| Some((g["commission_id"].as_i64()?, g["items"][0]["text"].as_str()?.to_string())))
+        .filter_map(|g| {
+            let items = g["items"].as_array()?;
+            let first = items.iter().find(|i| immediate(i))?;
+            Some(json!({"commission_id": g["commission_id"], "title": g["title"], "client": g["client"], "days_left": g["days_left"], "late": g["late"],
+                "item": first, "more": items.iter().filter(|i| immediate(i)).count() - 1}))
+        })
         .collect();
+
+    // Comisiones (activas y finalizadas) con lo que muestra su tarjeta.
+    let next_of: HashMap<i64, Value> = todo
+        .iter()
+        .filter_map(|g| {
+            let items = g["items"].as_array()?;
+            Some((g["commission_id"].as_i64()?, items.iter().find(|i| immediate(i)).or(items.first())?.clone()))
+        })
+        .collect();
+    let mut q = conn.prepare(
+        "SELECT c.id, cat.name, cat.color, cat.icon, c.awaiting_client, m.id, m.name, m.color,
+                (SELECT updated_at FROM images WHERE kind = 'commission' AND ref_id = c.id), (SELECT updated_at FROM images WHERE kind = 'member' AND ref_id = m.id)
+         FROM commissions c LEFT JOIN categories cat ON cat.id = c.category_id
+         LEFT JOIN members m ON m.deleted_at IS NULL AND m.id = COALESCE(c.member_id,
+              (SELECT t.member_id FROM tasks t WHERE t.commission_id = c.id AND t.done = 0 AND t.member_id IS NOT NULL ORDER BY t.sort, t.id LIMIT 1))
+         WHERE c.deleted_at IS NULL AND c.archived = 0",
+    )?;
+    let card: HashMap<i64, (Value, bool)> = q
+        .query_map([], |r| {
+            let member = r.get::<_, Option<i64>>(5)?.map(|id| -> rusqlite::Result<Value> {
+                Ok(json!({"id": id, "name": r.get::<_, String>(6)?, "color": r.get::<_, Option<String>>(7)?, "avatar_v": r.get::<_, Option<String>>(9)?}))
+            });
+            let v = json!({"type": r.get::<_, Option<String>>(1)?, "color": r.get::<_, Option<String>>(2)?, "icon": r.get::<_, Option<String>>(3)?,
+                "member": member.transpose()?, "cover_v": r.get::<_, Option<String>>(8)?});
+            Ok((r.get::<_, i64>(0)?, (v, r.get::<_, bool>(4)?)))
+        })?
+        .collect::<Result<_, _>>()?;
+    let unanswered: HashSet<i64> = waiting.iter().filter_map(|w| w["commission_id"].as_i64()).collect();
     let mut list: Vec<Value> = comms
         .iter()
+        .filter(|(_, c)| c.2 != "cancelled")
         .map(|(id, c)| {
-            json!({"id": id, "title": c.0, "client": c.1, "status": c.2, "status_label": label(&c.2), "due": c.3, "priority": c.4, "progress": c.5,
-                "open": open(&c.2), "late": late.get(id) == Some(&true), "next": next_of.get(id), "discord": c.8.is_some()})
+            let is_open = open(&c.2);
+            let days = c.3.as_deref().and_then(schema::parse_date).map(|d| (d - today).num_days());
+            let awaiting = card.get(id).is_some_and(|x| x.1);
+            // Grupos de los filtros del Resumen; una comisión puede estar en varios (p. ej. en proceso y atrasada).
+            let mut groups = Vec::new();
+            match c.2.as_str() {
+                "received" | "pending_confirmation" | "awaiting_payment" | "queued" => groups.push("pending"),
+                "in_progress" | "in_review" => groups.push("progress"),
+                "changes_requested" => groups.push("changes"),
+                "finished" | "delivered" => groups.push("done"),
+                _ => {}
+            }
+            if is_open && (awaiting || unanswered.contains(id)) {
+                groups.push("waiting");
+            }
+            if is_open && days.is_some_and(|d| d < 0) {
+                groups.push("late");
+            }
+            let (pending, total) = pending_of.get(id).copied().unwrap_or_default();
+            let mut v = json!({"id": id, "title": c.0, "client": c.1, "status": c.2, "status_label": label(&c.2), "due": c.3, "days_left": days,
+                "priority": c.4, "progress": c.5, "open": is_open, "late": is_open && late.get(id) == Some(&true), "groups": groups,
+                "next": if is_open { next_of.get(id).map(|i| i["text"].clone()) } else { None },
+                "next_kind": next_of.get(id).map(|i| i["kind"].clone()), "awaiting_client": awaiting, "unanswered": unanswered.contains(id),
+                "tasks_pending": if is_open { pending } else { 0 }, "tasks_total": total,
+                "discord": c.8.is_some()});
+            if let (Some(o), Some((extra, _))) = (v.as_object_mut(), card.get(id)) {
+                o.extend(extra.as_object().cloned().unwrap_or_default());
+            }
+            v
         })
         .collect();
     list.sort_by(|a, b| a["due"].as_str().unwrap_or("9999").cmp(b["due"].as_str().unwrap_or("9999")));
@@ -225,7 +339,39 @@ pub fn summary(conn: &Connection, today: NaiveDate, since: Option<&str>) -> R<Va
     let active = list.iter().filter(|c| c["open"] == true).count();
     let attention: usize = todo.iter().map(|g| g["items"].as_array().map(|a| a.iter().filter(|i| i["kind"] != "task").count()).unwrap_or(0)).sum();
     let week = upcoming.iter().filter(|u| u["days_left"].as_i64().is_some_and(|d| d <= 7)).count();
-    Ok(json!({"date": today, "active": active, "attention": attention, "upcoming_week": week, "todo": todo, "commissions": list, "upcoming": upcoming, "waiting": waiting, "changes": changes}))
+    // Asuntos urgentes: lo que no debe esperar a mañana.
+    let urgent = list
+        .iter()
+        .filter(|c| c["open"] == true && (c["late"] == true || c["days_left"].as_i64().is_some_and(|d| d <= 2) || c["next_kind"] == "approval"))
+        .count();
+    let next_due = list.iter().find(|c| c["open"] == true && c["days_left"].as_i64().is_some_and(|d| d >= 0)).cloned();
+
+    // Avisos con clave estable: cada escritorio decide cuáles quiere y recuerda los que ya mostró.
+    let window = (settings::get(conn, "reminder_hours").and_then(|v| v.as_f64()).unwrap_or(24.0) / 24.0).ceil().max(1.0) as i64;
+    let mut alerts = Vec::new();
+    let mut alert = |kind: &str, key: String, title: &str, body: String| alerts.push(json!({"kind": kind, "key": key, "title": title, "body": body}));
+    for c in list.iter().filter(|c| c["open"] == true) {
+        let (id, name) = (c["id"].as_i64().unwrap_or(0), c["title"].as_str().unwrap_or(""));
+        alert("new", format!("new:{id}"), "Nueva comisión", name.to_string());
+        match c["days_left"].as_i64() {
+            Some(d) if d < 0 => alert("late", format!("late:{id}:{today}"), "Entrega atrasada", format!("«{name}» está atrasada ({} día(s)).", -d)),
+            Some(d) if d <= window => alert("due", format!("due:{id}:{today}"), "Entrega próxima", if d == 0 { format!("«{name}» se entrega hoy.") } else { format!("«{name}» se entrega el {}.", day(c["due"].as_str().unwrap_or(""))) }),
+            _ => {}
+        }
+    }
+    for w in &waiting {
+        let who = w["client"].as_str().unwrap_or("Un cliente");
+        alert("message", format!("msg:{}:{}", w["url"].as_str().unwrap_or(""), w["since"].as_str().unwrap_or("")), "Mensaje de cliente", format!("{who} espera respuesta."));
+    }
+    let mut q = conn.prepare("SELECT id, title, due_at FROM reminders WHERE deleted_at IS NULL AND done = 0 AND notified = 0 AND due_at <= ? ORDER BY due_at DESC LIMIT 20")?;
+    for r in q.query_map([schema::now()], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))? {
+        let (id, title, at) = r?;
+        alert("reminder", format!("rem:{id}:{at}"), "Recordatorio", title);
+    }
+
+    Ok(json!({"date": today, "active": active, "attention": attention, "upcoming_week": week, "todo": todo, "commissions": list, "upcoming": upcoming,
+        "waiting": waiting, "changes": changes, "focus": focus, "urgent": urgent, "next_due": next_due, "alerts": alerts,
+        "tasks": {"now": now_tasks, "later": later_tasks, "blocked": blocked_tasks, "done": done_tasks}}))
 }
 
 #[cfg(test)]
@@ -259,5 +405,37 @@ mod tests {
         assert_eq!((s["active"].as_u64(), s["upcoming_week"].as_u64()), (Some(2), Some(1)));
         assert!(s["changes"].as_array().unwrap().iter().any(|x| x["text"].as_str().unwrap_or("").starts_with("Nueva comisión")));
         assert_eq!(s["commissions"].as_array().unwrap().iter().find(|x| x["id"] == cid).unwrap()["next"], json!("Cambiar el precio acordado de $80.00 USD a $48.00 USD"));
+        let focus = s["focus"].as_array().unwrap();
+        assert_eq!(focus[0]["title"], "Lyric Nova", "una acción por comisión, la más urgente primero");
+        assert!(focus.iter().all(|f| f["item"]["bucket"] != "later" && f["item"]["bucket"] != "blocked"), "{focus:?}");
+        assert_eq!(s["next_due"]["id"], cid);
+    }
+
+    #[test]
+    fn cards_filters_and_blocked_tasks() {
+        let c = crate::db::open_memory().unwrap();
+        let today = schema::today();
+        let past = (today - Duration::days(3)).to_string();
+        let make = |title: &str| {
+            crate::tools::execute(&c, "create_commission", &json!({"title": title, "tasks": [{"title": "Uno", "hours": 2}, {"title": "Dos", "hours": 200}]})).unwrap().result["commission_id"].as_i64().unwrap()
+        };
+        let (a, b, gone) = (make("Atrasada"), make("Esperando"), make("Cancelada"));
+        c.execute("UPDATE commissions SET status = 'in_progress', due_date = ? WHERE id = ?", rusqlite::params![past, a]).unwrap();
+        c.execute("UPDATE commissions SET status = 'changes_requested', awaiting_client = 1 WHERE id = ?", [b]).unwrap();
+        c.execute("UPDATE commissions SET status = 'cancelled' WHERE id = ?", [gone]).unwrap();
+        let s = summary(&c, today, None).unwrap();
+        let list = s["commissions"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "las canceladas no salen en la cuadrícula");
+        let of = |id: i64| list.iter().find(|x| x["id"] == id).unwrap();
+        assert_eq!(of(a)["groups"], json!(["progress", "late"]));
+        assert_eq!(of(b)["groups"], json!(["changes", "waiting"]));
+        assert_eq!(of(a)["tasks_pending"], 2);
+        assert!(s["focus"].as_array().unwrap().iter().any(|f| f["commission_id"] == a && f["item"]["kind"] == "late"), "una entrega vencida siempre es de hoy");
+        // Las tareas de la comisión que espera al cliente están bloqueadas y no cuentan como «hoy».
+        assert_eq!(s["tasks"]["blocked"], 2);
+        assert_eq!(s["tasks"]["now"].as_i64().unwrap() + s["tasks"]["later"].as_i64().unwrap(), 2);
+        let alerts = s["alerts"].as_array().unwrap();
+        assert!(alerts.iter().any(|x| x["kind"] == "late" && x["key"] == format!("late:{a}:{today}")));
+        assert!(!alerts.iter().any(|x| x["key"] == format!("new:{gone}")));
     }
 }

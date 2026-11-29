@@ -3,9 +3,8 @@
 //! se ejecuta en el servidor del equipo (una sola base central) en vez de la base local.
 use crate::error::*;
 use crate::state::AppState;
-use crate::{agent_cmds, api, bot, commands, db, schema, secrets, settings};
+use crate::{agent_cmds, api, bot, db, schema, secrets};
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -171,6 +170,15 @@ async fn remote_create_user(remote: State<'_, RemoteCfg>, username: String, pass
     answer(resp).await
 }
 
+/// Cambia la contraseña de la sesión actual (el servidor comprueba la anterior).
+#[tauri::command]
+async fn remote_password(remote: State<'_, RemoteCfg>, current: String, password: String) -> R<Value> {
+    let r = active(&remote)?;
+    let resp = http()?.post(format!("{}/api/password", r.url)).bearer_auth(&r.token).json(&json!({"current": current, "password": password})).send().await.map_err(|e| AppError(format!("Sin conexión con el servidor ({e}).")))?;
+    // Un 400 por contraseña actual incorrecta no debe confundirse con la sesión caducada.
+    answer(resp).await
+}
+
 /// Sube la base local de este escritorio al servidor (migración de SQLite a la base central).
 #[tauri::command]
 async fn remote_upload_local(app: AppHandle, st: St<'_>, remote: State<'_, RemoteCfg>) -> R<Value> {
@@ -272,63 +280,6 @@ fn open_data_dir(app: AppHandle, st: St) -> R<()> {
     app.opener().open_path(st.dir.to_string_lossy(), None::<&str>).map_err(|e| AppError(e.to_string()))
 }
 
-// ---------- Recordatorios (notificaciones del sistema, solo con la base local) ----------
-
-fn spawn_reminders(app: AppHandle) {
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(15)).await;
-        loop {
-            let remote = app.state::<RemoteCfg>().active.lock().map(|g| g.is_some()).unwrap_or(false);
-            if !remote {
-                if let Err(e) = check_reminders(&app) {
-                    eprintln!("recordatorios: {e}");
-                }
-            }
-            tokio::time::sleep(Duration::from_secs(300)).await;
-        }
-    });
-}
-
-fn check_reminders(app: &AppHandle) -> R<()> {
-    use tauri_plugin_notification::NotificationExt;
-    let st = app.state::<Arc<AppState>>();
-    let today = schema::today();
-    let alerts = {
-        let c = st.conn()?;
-        if settings::get(&c, "notify").and_then(|v| v.as_bool()) == Some(false) {
-            return Ok(());
-        }
-        let hours = settings::get(&c, "reminder_hours").and_then(|v| v.as_f64()).unwrap_or(24.0);
-        let mut seen: HashSet<String> = settings::get(&c, "notified").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-        seen.retain(|k| k.ends_with(&today.to_string()));
-        let fresh: Vec<_> = commands::due_alerts(&c, today, hours)?.into_iter().filter(|a| !seen.contains(&a.0)).collect();
-        for a in &fresh {
-            seen.insert(a.0.clone());
-        }
-        settings::set_internal(&c, "notified", &json!(seen))?;
-        fresh
-    };
-    for (_, title, body) in alerts.iter().take(5) {
-        let _ = app.notification().builder().title(title).body(body).show();
-    }
-    if alerts.len() > 5 {
-        let _ = app.notification().builder().title("MisterCommissions").body(format!("Y {} entregas más requieren atención.", alerts.len() - 5)).show();
-    }
-    let due: Vec<(i64, String)> = {
-        let c = st.conn()?;
-        let mut q = c.prepare("SELECT id, title FROM reminders WHERE deleted_at IS NULL AND done = 0 AND notified = 0 AND due_at <= ?")?;
-        let v: Vec<(i64, String)> = q.query_map([schema::now()], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-        for (id, _) in &v {
-            c.execute("UPDATE reminders SET notified = 1 WHERE id = ?", [id])?;
-        }
-        v
-    };
-    for (_, t) in due.iter().take(5) {
-        let _ = app.notification().builder().title("Recordatorio").body(t).show();
-    }
-    Ok(())
-}
-
 /// En modo servidor la interfaz se refresca cuando el servidor cuenta cambios (del otro integrante o del bot).
 fn spawn_remote_watch(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
@@ -391,7 +342,6 @@ pub fn run() {
             let st = Arc::new(st);
             app.manage(st.clone());
             app.manage(RemoteCfg { active: Mutex::new(remote), last_sync: Default::default() });
-            spawn_reminders(app.handle().clone());
             spawn_remote_watch(app.handle().clone());
             // Modo local: el bot y la cola funcionan mientras la app esté abierta; en modo remoto quedan en pausa.
             tauri::async_runtime::spawn(async move {
@@ -401,7 +351,7 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![call, app_info, remote_info, remote_login, remote_local, remote_resume, remote_create_user, remote_upload_local, remote_sync, open_path, open_url, open_data_dir])
+        .invoke_handler(tauri::generate_handler![call, app_info, remote_info, remote_login, remote_local, remote_resume, remote_create_user, remote_password, remote_upload_local, remote_sync, open_path, open_url, open_data_dir])
         .run(tauri::generate_context!())
         .expect("no se pudo iniciar MisterCommissions");
 }

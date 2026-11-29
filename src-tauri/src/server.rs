@@ -169,6 +169,7 @@ async fn add_user(State(srv): State<Srv>, h: HeaderMap, Json(b): Json<Login>) ->
 
 #[derive(Deserialize)]
 struct NewPassword {
+    current: String,
     password: String,
 }
 
@@ -176,6 +177,12 @@ async fn change_password(State(srv): State<Srv>, h: HeaderMap, Json(b): Json<New
     let Some(u) = who(&srv, &h) else { return bad(StatusCode::UNAUTHORIZED, "Inicia sesión.") };
     if let Err(e) = valid_user(&u, &b.password) {
         return bad(StatusCode::BAD_REQUEST, e.0);
+    }
+    // Una sesión robada o un equipo desatendido no bastan: hace falta la contraseña actual.
+    match srv.store.user_hash(&u).await {
+        Ok(Some(h)) if verify_password(&b.current, &h) => {}
+        Ok(_) => return bad(StatusCode::BAD_REQUEST, "La contraseña actual no es correcta."),
+        Err(e) => return bad(StatusCode::SERVICE_UNAVAILABLE, e.0),
     }
     match async { srv.store.set_password(&u, &hash_password(&b.password)?).await }.await {
         Ok(()) => (StatusCode::OK, Json(json!({"ok": true}))),
@@ -328,6 +335,9 @@ mod tests {
         let r: Value = post("/api/login", json!({"username": "SOCIO", "password": "otra-clave-larga"}), None).await.unwrap().json().await.unwrap();
         let tok2 = r["token"].as_str().unwrap().to_string();
         assert_eq!(post("/api/call", json!({"cmd": "settings_get", "args": {}}), Some("falso")).await.unwrap().status(), 401);
+        assert_eq!(post("/api/password", json!({"current": "no-es-esta-clave", "password": "nueva-clave-larga"}), Some(&tok2)).await.unwrap().status(), 400);
+        assert_eq!(post("/api/password", json!({"current": "otra-clave-larga", "password": "nueva-clave-larga"}), Some(&tok2)).await.unwrap().status(), 200);
+        assert_eq!(post("/api/login", json!({"username": "socio", "password": "nueva-clave-larga"}), None).await.unwrap().status(), 200);
         // Un integrante escribe, el otro lo ve y su contador de cambios avanza.
         let before: Value = http.get(format!("{base}/api/changes")).bearer_auth(&tok2).send().await.unwrap().json().await.unwrap();
         let r = post("/api/call", json!({"cmd": "entity_save", "args": {"entity": "clients", "data": {"name": "Kai"}}}), Some(&tok)).await.unwrap();

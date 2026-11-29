@@ -393,6 +393,54 @@ pub fn calendar(conn: &Connection, from: NaiveDate, to: NaiveDate) -> R<Value> {
                 "date": s.date().to_string(), "all_day": e.all_day, "commission_id": e.commission_id, "recurring": e.weekly}));
         }
     }
+    // Recordatorios y tareas con fecha límite propia.
+    let range = [from.to_string(), to.to_string()];
+    let mut st = conn.prepare(
+        "SELECT id, title, due_at, commission_id, member_id, done FROM reminders WHERE deleted_at IS NULL AND substr(due_at, 1, 10) BETWEEN ?1 AND ?2",
+    )?;
+    for r in st.query_map(range.clone(), |r| {
+        let at: String = r.get(2)?;
+        Ok(json!({"type": "reminder", "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "date": at.chars().take(10).collect::<String>(), "start": at,
+            "commission_id": r.get::<_, Option<i64>>(3)?, "member_id": r.get::<_, Option<i64>>(4)?, "done": r.get::<_, i64>(5)? != 0}))
+    })? {
+        items.push(r?);
+    }
+    let mut st = conn.prepare(
+        "SELECT t.id, t.title, t.due_date, t.commission_id, t.member_id, t.done FROM tasks t JOIN commissions c ON c.id = t.commission_id
+         WHERE c.deleted_at IS NULL AND c.archived = 0 AND c.status != 'cancelled' AND t.due_date BETWEEN ?1 AND ?2",
+    )?;
+    for r in st.query_map(range, |r| {
+        Ok(json!({"type": "task", "id": r.get::<_, i64>(0)?, "title": r.get::<_, String>(1)?, "date": r.get::<_, String>(2)?,
+            "commission_id": r.get::<_, i64>(3)?, "member_id": r.get::<_, Option<i64>>(4)?, "done": r.get::<_, i64>(5)? != 0}))
+    })? {
+        items.push(r?);
+    }
+    // Cada elemento lleva el estado y el responsable de su comisión: con eso la interfaz filtra sin más consultas.
+    let mut st = conn.prepare(
+        "SELECT c.id, c.status, c.title, COALESCE(c.member_id, (SELECT t.member_id FROM tasks t WHERE t.commission_id = c.id AND t.done = 0 AND t.member_id IS NOT NULL ORDER BY t.sort, t.id LIMIT 1))
+         FROM commissions c WHERE c.deleted_at IS NULL",
+    )?;
+    let info: HashMap<i64, (String, String, Option<i64>)> =
+        st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?.collect::<Result<_, _>>()?;
+    let mut st = conn.prepare("SELECT id, member_id FROM calendar_events WHERE deleted_at IS NULL")?;
+    let event_member: HashMap<i64, Option<i64>> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    for i in items.iter_mut() {
+        let c = i["commission_id"].as_i64().and_then(|id| info.get(&id));
+        let own = i["member_id"].as_i64().or_else(|| i["event_id"].as_i64().and_then(|id| event_member.get(&id).copied().flatten()));
+        let mid = own.or(c.and_then(|c| c.2));
+        let who = mid.and_then(|id| members.get(&id)).map(|m| m.0.clone());
+        let Some(o) = i.as_object_mut() else { continue };
+        if let Some(c) = c {
+            o.insert("status".into(), json!(c.0));
+            if o.get("commission").is_none_or(Value::is_null) {
+                o.insert("commission".into(), json!(c.1));
+            }
+        }
+        // El trabajo planificado ya trae su responsable según el planificador.
+        if o.get("member").is_none_or(Value::is_null) {
+            o.insert("member".into(), json!(who));
+        }
+    }
     Ok(json!({"items": items, "gantt": gantt}))
 }
 

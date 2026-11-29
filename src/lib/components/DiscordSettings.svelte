@@ -72,7 +72,7 @@
 
 <div class="card col">
   <div class="row between">
-    <h3 style="margin: 0">Discord Integration</h3>
+    <h3 style="margin: 0">Integración con Discord</h3>
     {#if st}<span class="chip {STATE[st.bot.state]?.[1] ?? ''}">{STATE[st.bot.state]?.[0] ?? (st.bot.state || "Detenido")}{st.bot.user ? ` · ${st.bot.user}` : ""}{st.bot.guild_name ? ` · ${st.bot.guild_name}` : ""}</span>{/if}
   </div>
   <p class="small muted" style="margin: 0">Bot oficial (Gateway en tiempo real) que detecta los tickets, guarda la conversación de forma incremental y deja que el agente cree y actualice clientes, comisiones, tareas y calendario. Nunca responde a los clientes salvo el aviso de IA. Guía paso a paso: <button class="lnk" onclick={() => run(api.call("open_url", { url: "https://github.com/mrhyunfx/MisterCommissions/blob/main/docs/DISCORD.md" }))}>docs/DISCORD.md</button>.</p>

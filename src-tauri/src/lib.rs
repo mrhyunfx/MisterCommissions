@@ -24,6 +24,7 @@ pub mod secrets;
 pub mod settings;
 pub mod state;
 pub mod stats;
+pub mod studio;
 pub mod summary;
 pub mod tickets;
 pub mod timer;

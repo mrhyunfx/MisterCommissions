@@ -907,26 +907,4 @@ pub async fn releases_history() -> R<Value> {
 // ---------- Recordatorios ----------
 
 
-pub fn due_alerts(c: &Connection, today: chrono::NaiveDate, hours: f64) -> R<Vec<(String, String, String)>> {
-    let limit = today + chrono::Duration::days((hours / 24.0).ceil().max(1.0) as i64);
-    let mut s = c.prepare(
-        "SELECT id, title, due_date FROM commissions WHERE deleted_at IS NULL AND archived = 0 AND due_date IS NOT NULL AND due_date <= ?
-         AND status NOT IN ('finished','delivered','cancelled')",
-    )?;
-    let rows: Vec<(i64, String, String)> = s.query_map([limit.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<Result<_, _>>()?;
-    Ok(rows
-        .into_iter()
-        .filter_map(|(id, title, due)| {
-            let d = schema::parse_date(&due)?;
-            let (kind, body) = if d < today {
-                ("late", format!("«{title}» está atrasada ({} día(s)).", (today - d).num_days()))
-            } else if d == today {
-                ("today", format!("«{title}» se entrega hoy."))
-            } else {
-                ("soon", format!("«{title}» se entrega el {due}."))
-            };
-            Some((format!("{id}:{kind}:{today}"), if kind == "late" { "Entrega atrasada".into() } else { "Entrega próxima".into() }, body))
-        })
-        .collect())
-}
 

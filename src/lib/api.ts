@@ -14,7 +14,7 @@ export interface Query {
 
 /** Comandos nativos del escritorio; todo lo demás va por `call` (base local o servidor del equipo). */
 const NATIVE = new Set([
-  "app_info", "remote_info", "remote_login", "remote_local", "remote_resume", "remote_create_user", "remote_upload_local", "remote_sync",
+  "app_info", "remote_info", "remote_login", "remote_local", "remote_resume", "remote_create_user", "remote_password", "remote_upload_local", "remote_sync",
   "open_path", "open_url", "open_data_dir",
 ]);
 function invokeCmd<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {

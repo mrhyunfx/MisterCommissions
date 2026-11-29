@@ -86,6 +86,8 @@ export function applyTheme() {
   const t = app.settings.theme ?? "dark";
   const dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
+  // La barra nativa y los controles del sistema siguen el tema elegido.
+  document.documentElement.style.colorScheme = dark ? "dark" : "light";
 }
 
 export async function loadCategories() {

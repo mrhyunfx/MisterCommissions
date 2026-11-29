@@ -12,6 +12,7 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/004_ai_queue.sql"),
     include_str!("../migrations/005_ticket_status.sql"),
     include_str!("../migrations/006_pipeline.sql"),
+    include_str!("../migrations/007_images.sql"),
 ];
 
 fn pragmas(conn: &Connection) -> R<()> {

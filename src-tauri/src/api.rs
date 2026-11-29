@@ -43,7 +43,7 @@ const READS: &[&str] = &[
     "schema_get", "entity_list", "entity_get", "search", "client_duplicates", "dashboard", "finance_stats", "commission_finance", "paypal_calc",
     "fx_status", "fx_convert", "planner_overview", "calendar", "ics_text", "timer_running", "time_overlaps", "time_report", "quote_view", "settings_get",
     "backup_list", "export_csv_text", "export_json_text", "ai_status", "releases_history", "agent_status", "agent_run", "read_text_file",
-    "production_overview", "project_estimate", "discord_status", "discord_check", "discord_layout", "discord_tickets", "planner_accept", "ai_quota", "workspace", "attention", "summary",
+    "production_overview", "project_estimate", "image_get", "commission_chat", "discord_status", "discord_check", "discord_layout", "discord_tickets", "planner_accept", "ai_quota", "workspace", "attention", "summary",
 ];
 
 pub async fn call(st: &Arc<AppState>, cmd: &str, args: &Value) -> R<Value> {
@@ -151,6 +151,10 @@ async fn dispatch(st: &Arc<AppState>, cmd: &str, args: &Value) -> R<Value> {
         "workspace" => j!(crate::brief::workspace(&*s.conn()?, crate::schema::today())),
         "attention" => j!(crate::brief::attention(&*s.conn()?)),
         "summary" => j!(crate::summary::summary(&*s.conn()?, crate::schema::today(), arg::<Option<String>>(args, "since")?.as_deref())),
+        "image_get" => j!(crate::studio::image_get(&*s.conn()?, &arg::<String>(args, "kind")?, p!("id"))),
+        "image_set" => j!(crate::studio::image_set(&*s.conn()?, &arg::<String>(args, "kind")?, p!("id"), p!("data"))),
+        "commission_chat" => j!(crate::studio::commission_chat(&*s.conn()?, p!("id"))),
+        "calendar_move" => j!(crate::studio::calendar_move(&*s.conn()?, &arg::<String>(args, "kind")?, p!("id"), &arg::<String>(args, "from")?, &arg::<String>(args, "to")?)),
         _ => err(format!("Comando desconocido: {cmd}")),
     }
 }

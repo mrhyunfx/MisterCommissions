@@ -25,12 +25,15 @@
   import Discord from "./lib/pages/Discord.svelte";
   import GeminiMeter from "./lib/components/GeminiMeter.svelte";
   import AgentPanel from "./lib/components/AgentPanel.svelte";
-  import { agent, startAgentEvents } from "./lib/agent.svelte";
+  import { startAgentEvents } from "./lib/agent.svelte";
+  import { applyLook, applyScale, checkAlerts, ms, prefs } from "./lib/prefs.svelte";
+  import { fly } from "svelte/transition";
 
-  // Dos secciones: lo demás (comisiones, clientes, calendario, Discord, finanzas…) vive dentro del Resumen,
-  // en el panel lateral de cada comisión o en Configuración. Las páginas siguen existiendo para el buscador (Ctrl+K).
+  // Tres secciones: lo demás vive en el panel lateral de cada comisión o en Configuración.
+  // Las páginas antiguas siguen existiendo para el buscador (Ctrl+K).
   const NAV: { id: PageId; label: string; icon: string }[] = [
     { id: "dashboard", label: "Resumen", icon: "dashboard" },
+    { id: "calendar", label: "Calendario", icon: "calendar" },
     { id: "calculators", label: "Calculadora", icon: "calculator" },
   ];
 
@@ -40,6 +43,17 @@
   let newClient = $state(false);
   let now = $state(Date.now());
   let drawerW = $state(Number(localStorage.getItem("drawerW")) || 640);
+
+  applyLook();
+  applyScale();
+  // Avisos: al cambiar los datos (con margen) y cada 5 minutos, por las entregas y recordatorios que vencen solos.
+  $effect(() => {
+    app.version;
+    if (!ready) return;
+    const t = setTimeout(checkAlerts, 2500);
+    const every = setInterval(checkAlerts, 300000);
+    return () => { clearTimeout(t); clearInterval(every); };
+  });
 
   onMount(() => {
     (async () => {
@@ -128,6 +142,14 @@
 
 <svelte:window onkeydown={key} />
 
+{#snippet mark()}
+  <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+    <rect width="32" height="32" rx="9" fill="var(--blue)" />
+    <path d="M7 23V10l9 8 9-8v13" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+    <circle cx="16" cy="18" r="2.6" fill="var(--orange)" />
+  </svg>
+{/snippet}
+
 {#if fatal}
   <div class="recovery">
     <div class="card col gap-lg">
@@ -138,37 +160,37 @@
     </div>
   </div>
 {:else if !ready}
-  <div class="boot"><div class="logo">M</div></div>
+  <div class="boot">{@render mark()}</div>
 {:else}
   <div class="shell" class:collapsed={app.sidebarCollapsed}>
     <aside class="side">
       <div class="brand">
-        <div class="logo">M</div>
-        {#if !app.sidebarCollapsed}<div class="col" style="gap:0"><b>MisterCommissions</b><span class="tiny muted">Commission Studio</span></div>{/if}
+        {@render mark()}
+        {#if !app.sidebarCollapsed}<span class="word">Mister<b>Commissions</b></span>{/if}
       </div>
-      <button class="search" onclick={() => (app.paletteOpen = true)} title="Buscar (Ctrl+K)">
+      <button class="search" onclick={() => (app.paletteOpen = true)} title="Buscar (Ctrl+K)" aria-label="Buscar">
         <Icon name="search" />
-        {#if !app.sidebarCollapsed}<span class="grow">Buscar…</span><span class="kbd">Ctrl K</span>{/if}
+        {#if !app.sidebarCollapsed}<span class="grow">Buscar</span><span class="kbd">Ctrl K</span>{/if}
       </button>
       <nav>
         {#each NAV as n, i (n.id)}
-          <button class="nav" class:on={app.page === n.id} onclick={() => go(n.id)} title="{n.label} (Alt+{(i + 1) % 10})">
-            <Icon name={n.icon} />
+          <button class="nav" class:on={app.page === n.id} aria-current={app.page === n.id ? "page" : undefined} onclick={() => go(n.id)} title="{n.label} (Alt+{i + 1})" aria-label={n.label}>
+            <Icon name={n.icon} size={18} />
             {#if !app.sidebarCollapsed}<span class="grow">{n.label}</span>{/if}
           </button>
         {/each}
       </nav>
       <div class="grow"></div>
-      <button class="nav" class:on={app.page === "settings"} onclick={() => go("settings")}>
-        <Icon name="settings" />
-        {#if !app.sidebarCollapsed}<span class="grow">Configuración</span>{#if upd.available}<span class="chip orange">{upd.available.version}</span>{/if}{/if}
+      <button class="nav" class:on={app.page === "settings"} onclick={() => go("settings")} aria-label="Configuración" title="Configuración">
+        <Icon name="settings" size={18} />
+        {#if !app.sidebarCollapsed}<span class="grow">Configuración</span>{#if upd.available}<span class="chip blue">Nueva</span>{/if}{/if}
       </button>
-      <button class="nav" onclick={toggleSidebar} title="Contraer barra (Ctrl+B)"><Icon name="sidebar" />{#if !app.sidebarCollapsed}<span class="grow muted">Contraer</span>{/if}</button>
+      <button class="nav quiet" onclick={toggleSidebar} title="Contraer barra (Ctrl+B)" aria-label="Contraer o expandir la barra"><Icon name="sidebar" size={18} />{#if !app.sidebarCollapsed}<span class="grow">Contraer</span>{/if}</button>
     </aside>
 
     <main class="main">
       <header class="top">
-        {#if app.page !== "dashboard"}<button class="back press" onclick={() => go("dashboard")}><Icon name="left" size={14} />Resumen</button>{/if}
+        {#if !["dashboard", "calendar", "calculators", "settings"].includes(app.page)}<button class="back press" onclick={() => go("dashboard")}><Icon name="left" size={14} />Resumen</button>{/if}
         <span class="grow"></span>
         <div class="row" style="flex: none">
           {#each app.running as r (r.id)}
@@ -184,7 +206,7 @@
         <button class="icon-btn" title="Cambiar tema" onclick={() => setSetting("theme", app.settings.theme === "light" ? "dark" : "light")}>
           <Icon name={app.settings.theme === "light" ? "moon" : "sun"} />
         </button>
-        <button class="icon-btn" onclick={() => (newCommission = true)} title="Nueva comisión manual (Ctrl+N)"><Icon name="plus" /></button>
+        <button class="btn sm" onclick={() => (newCommission = true)} title="Nueva comisión manual (Ctrl+N)"><Icon name="plus" size={14} />Nueva comisión</button>
       </header>
       <div class="content">
         {#key app.page}
@@ -209,7 +231,7 @@
 
     {#if app.drawer}
       {#key app.drawer.id}
-        <section class="drawer" style="width: {drawerW}px">
+        <section class="drawer" style="width: {drawerW}px" in:fly={{ x: ms(40), duration: prefs.animations ? 260 : 0, opacity: 0 }}>
           <div class="handle" role="separator" aria-orientation="vertical" onpointerdown={startResize}></div>
           <CommissionDetail id={app.drawer.id} tab={app.drawer.tab} />
         </section>
@@ -242,40 +264,42 @@
 </div>
 
 <style>
-  .shell { display: grid; grid-template-columns: 200px minmax(0, 1fr); height: 100vh; transition: grid-template-columns 0.22s var(--ease); }
-  .shell.collapsed { grid-template-columns: 60px minmax(0, 1fr); }
-  .side { display: flex; flex-direction: column; gap: 4px; padding: 12px 10px; border-right: 1px solid var(--line); background: var(--surface); min-width: 0; overflow: hidden; }
-  .brand { display: flex; align-items: center; gap: 10px; padding: 4px 6px 12px; white-space: nowrap; }
-  .logo { width: 28px; height: 28px; flex: none; border-radius: 8px; display: grid; place-items: center; font-weight: 700; background: var(--blue); color: #fff; position: relative; }
-  .logo::after { content: ""; position: absolute; right: -2px; bottom: -2px; width: 8px; height: 8px; border-radius: 50%; background: var(--orange); border: 2px solid var(--bg); }
-  .search { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 9px; margin-bottom: 8px; border-radius: var(--radius-sm); border: 1px solid var(--line); background: var(--surface); color: var(--muted); cursor: pointer; white-space: nowrap; }
+  .shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); height: 100%; transition: grid-template-columns 0.22s var(--ease); }
+  .shell.collapsed { grid-template-columns: 68px minmax(0, 1fr); }
+  .side { display: flex; flex-direction: column; gap: 4px; padding: 16px 12px; border-right: 1px solid var(--line); background: var(--surface); min-width: 0; overflow: hidden auto; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 0 6px 18px; white-space: nowrap; }
+  .logo { width: 32px; height: 32px; flex: none; }
+  .word { font-family: var(--display); font-size: 15.5px; font-weight: 300; letter-spacing: 0.01em; }
+  .word b { font-weight: 700; }
+  .search { display: flex; align-items: center; gap: 10px; height: 36px; flex: none; padding: 0 12px; margin-bottom: 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--muted); cursor: pointer; white-space: nowrap; }
   .search:hover { border-color: var(--line-strong); color: var(--text-2); }
-  nav { display: flex; flex-direction: column; gap: 1px; }
-  .nav { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 9px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); cursor: pointer; text-align: left; white-space: nowrap; transition: background 0.14s, color 0.14s; }
+  nav { display: flex; flex-direction: column; gap: 3px; }
+  .nav { position: relative; display: flex; align-items: center; gap: 12px; height: 42px; flex: none; padding: 0 12px; border: 0; border-radius: 12px; background: transparent; color: var(--text-2); cursor: pointer; text-align: left; white-space: nowrap; transition: background-color 0.16s var(--ease), color 0.16s var(--ease), transform 0.1s var(--ease); }
   .nav:hover { background: var(--hover); color: var(--text); }
-  .nav.on { background: var(--active); color: var(--text); font-weight: 700; }
+  .nav:active { transform: scale(0.98); }
+  .nav.on { background: var(--blue-soft); color: var(--text); font-weight: 600; }
   .nav.on :global(svg) { color: var(--blue-2); }
+  .nav.quiet { height: 36px; color: var(--muted); }
   .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
   /* La cabecera es su propia capa (z-chrome): sus paneles nunca quedan debajo del contenido. */
-  .top { position: relative; z-index: var(--z-chrome); display: flex; align-items: center; gap: 8px; height: 50px; padding: 0 18px; border-bottom: 1px solid var(--line); background: var(--bg); flex: none; }
-  .back { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 6px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); cursor: pointer; }
+  .top { position: relative; z-index: var(--z-chrome); display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; min-height: 56px; padding: 8px 20px; background: var(--bg); flex: none; }
+  .back { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px 0 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); cursor: pointer; }
   .back:hover { background: var(--hover); color: var(--text); }
   .content { flex: 1; min-height: 0; overflow: auto; }
-  .page { padding: 20px 24px 32px; max-width: 1500px; margin: 0 auto; height: 100%; display: flex; flex-direction: column; }
-  .timer { display: inline-flex; align-items: center; gap: 8px; height: 30px; padding: 0 4px 0 10px; border-radius: 15px; background: var(--orange-soft); max-width: 340px; }
+  .page { padding: 8px 28px 40px; max-width: 1640px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; }
+  .timer { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px 0 12px; border-radius: 16px; background: var(--orange-soft); max-width: 340px; }
   .timer .mono { color: var(--orange); }
   .link { all: unset; cursor: pointer; max-width: 180px; }
   .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--orange); flex: none; }
-  .drawer { position: fixed; right: 0; top: 0; z-index: var(--z-drawer); max-width: calc(100vw - 240px); height: 100vh; border-left: 1px solid var(--line); background: var(--surface); box-shadow: -24px 0 60px rgba(0, 0, 0, 0.45); animation: slide 0.22s var(--ease); display: flex; flex-direction: column; }
+  .drawer { position: fixed; right: 0; top: 0; bottom: 0; z-index: var(--z-drawer); max-width: calc(100% - 68px); border-left: 1px solid var(--line-strong); background: var(--surface); box-shadow: -24px 0 60px rgba(0, 0, 0, 0.5); display: flex; flex-direction: column; }
   .handle { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 3; }
   .handle:hover { background: var(--blue-soft); }
-  @keyframes slide { from { transform: translateX(24px); opacity: 0; } }
   .toasts { position: fixed; right: 18px; bottom: 18px; z-index: var(--z-toast); display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }
-  .toast { display: flex; align-items: center; gap: 8px; max-width: 460px; padding: 9px 14px; border-radius: 10px; background: var(--surface-3); box-shadow: var(--shadow); animation: fadeIn 0.2s var(--ease); pointer-events: auto; }
+  .toast { display: flex; align-items: center; gap: 8px; max-width: min(460px, calc(100vw - 36px)); padding: 10px 16px; border-radius: 12px; background: var(--elevated); box-shadow: var(--shadow); animation: riseIn 0.22s var(--ease); pointer-events: auto; }
   .toast.ok :global(svg) { color: var(--green); }
   .toast.error { background: #2a0f14; color: #ffd9dd; }
   :global([data-theme="light"]) .toast.error { background: #ffe9ec; color: #7a0d1c; }
   .toast.error :global(svg) { color: var(--red); }
-  .boot, .recovery { height: 100vh; display: grid; place-items: center; }
+  .boot, .recovery { height: 100%; display: grid; place-items: center; }
   .recovery .card { max-width: 560px; padding: 28px; }
 </style>

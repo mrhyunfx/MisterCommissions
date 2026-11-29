@@ -1,17 +1,30 @@
+<script lang="ts" module>
+  // Los filtros se conservan al cambiar de sección durante la sesión.
+  const keep = { group: "all", member: "", type: "", due: "" };
+</script>
+
 <script lang="ts">
   import { onMount } from "svelte";
-  import { slide, fade } from "svelte/transition";
+  import { flip } from "svelte/animate";
+  import { slide } from "svelte/transition";
   import { api } from "../api";
-  import { app, openCommission, run, bump, toast } from "../state.svelte";
+  import { app, openCommission, run, bump, toast, go } from "../state.svelte";
   import { agent, ask } from "../agent.svelte";
-  import { dateTime } from "../fmt";
+  import { ms } from "../prefs.svelte";
+  import { dateTime, date } from "../fmt";
   import Icon from "../components/Icon.svelte";
   import AgentBar from "../components/AgentBar.svelte";
+  import CommissionCard from "../components/CommissionCard.svelte";
 
   let s: any = $state(null);
-  let showFinished = $state(false);
   let since: string | null = null;
+  let all = $state(false);
   let done = $state<Set<string>>(new Set());
+  let group = $state(keep.group);
+  let member = $state(keep.member);
+  let type = $state(keep.type);
+  let due = $state(keep.due);
+  let entering = $state(true);
 
   // «Qué ha cambiado»: se compara con la última vez que se abrió el Resumen en este equipo.
   onMount(() => {
@@ -21,196 +34,236 @@
   });
   $effect(() => {
     app.version;
-    api.call("summary", { since }).then((r) => (s = r)).catch((e) => toast(String(e), "error"));
+    api.call("summary", { since }).then((r) => {
+      s = r;
+      done = new Set();
+      // La entrada escalonada solo ocurre al llegar a la sección, no al filtrar ni al actualizar.
+      setTimeout(() => (entering = false), 500);
+    }).catch((e) => toast(String(e), "error"));
+  });
+  $effect(() => {
+    Object.assign(keep, { group, member, type, due });
   });
 
-  const key = (g: any, it: any) => `${g.commission_id}:${it.kind}:${it.id ?? it.text}`;
-  async function act(g: any, it: any) {
-    const k = key(g, it);
-    const ok = await (async () => {
+  const GROUPS: [string, string][] = [["all", "Todos"], ["pending", "Pendientes"], ["progress", "En proceso"], ["changes", "Cambios solicitados"], ["waiting", "Esperando respuesta"], ["late", "Atrasados"], ["done", "Terminados"]];
+  const list = $derived((s?.commissions ?? []) as any[]);
+  const members = $derived([...new Set(list.map((c) => c.member?.name).filter(Boolean))].sort() as string[]);
+  const types = $derived([...new Set(list.map((c) => c.type).filter(Boolean))].sort() as string[]);
+  const byDue = (c: any) =>
+    !due || (due === "none" ? !c.due : c.days_left != null && (due === "past" ? c.days_left < 0 : c.days_left >= 0 && c.days_left <= Number(due)));
+  // Filtrado local e instantáneo: no hay consultas ni llamadas a la IA.
+  const base = $derived(list.filter((c) => (!member || c.member?.name === member) && (!type || c.type === type) && byDue(c)));
+  const counts = $derived(Object.fromEntries(GROUPS.map(([k]) => [k, k === "all" ? base.length : base.filter((c) => c.groups.includes(k)).length])));
+  const shown = $derived(base.filter((c) => group === "all" || c.groups.includes(group)).sort((a, b) => Number(b.open) - Number(a.open) || (a.due ?? "9999").localeCompare(b.due ?? "9999") || a.id - b.id));
+  const filtered = $derived(!!(member || type || due || group !== "all"));
+  function clear() {
+    group = "all";
+    member = type = due = "";
+  }
+
+  const key = (cid: any, it: any) => `${cid}:${it.kind}:${it.id ?? it.text}`;
+  async function act(cid: number | null, it: any) {
+    const r = await (async () => {
       switch (it.kind) {
         case "task": return run(api.save("tasks", { id: it.id, done: true }), "Tarea terminada");
         case "payment": return run(api.save("payments", { id: it.id, confirmed: true }), "Pago marcado como recibido");
         case "approval": return run(api.call("agent_approve", { ids: [it.id] }), "Cambio aplicado");
         case "ticket": return run(api.call("discord_ticket_action", { ticketId: it.id, action: "resume" }), "Reanudando el análisis");
         case "reply": return run(api.call("open_url", { url: it.url }));
-        default: return g.commission_id ? openCommission(g.commission_id) : undefined;
+        default: return cid ? openCommission(cid) : undefined;
       }
     })();
-    if (ok !== undefined && ["task", "payment", "approval"].includes(it.kind)) {
-      done = new Set([...done, k]);
-      setTimeout(bump, 260);
+    if (r !== undefined && ["task", "payment", "approval"].includes(it.kind)) {
+      done = new Set([...done, key(cid, it)]);
+      setTimeout(bump, 280);
     }
   }
-  async function reject(g: any, it: any) {
+  async function reject(cid: number | null, it: any) {
     if ((await run(api.call("agent_reject", { ids: [it.id] }), "Propuesta descartada")) !== undefined) {
-      done = new Set([...done, key(g, it)]);
-      setTimeout(bump, 260);
+      done = new Set([...done, key(cid, it)]);
+      setTimeout(bump, 280);
     }
   }
-  const ACTION: Record<string, string> = { task: "Terminar", payment: "Lo recibí", approval: "Aprobar", reply: "Abrir Discord", ticket: "Reanudar", ask: "Abrir", change: "Revisar" };
-  const ICON: Record<string, string> = { task: "check", payment: "wallet", approval: "sparkles", reply: "send", ticket: "refresh", ask: "alert", change: "edit" };
-  const todo = $derived((s?.todo ?? []) as any[]);
-  const visible = (g: any) => g.items.filter((it: any) => !done.has(key(g, it)));
-  const first = $derived(todo.find((g) => g.commission_id));
-  const count = $derived(todo.reduce((n, g) => n + g.items.length, 0) - done.size);
-  const list = $derived(((s?.commissions ?? []) as any[]).filter((c) => (showFinished ? !c.open : c.open)));
-  const due = (d: number | null) => (d == null ? "" : d < 0 ? `atrasada ${-d} d` : d === 0 ? "hoy" : d === 1 ? "mañana" : `en ${d} días`);
-  const EXAMPLES = ["¿Qué tenemos pendiente?", "¿Qué debemos entregar primero?", "Agenda una nueva comisión", "Resume los cambios del cliente"];
+  const ACTION: Record<string, string> = { task: "Terminar", payment: "Lo recibí", approval: "Aprobar", reply: "Abrir Discord", ticket: "Reanudar", ask: "Ver", change: "Revisar", late: "Abrir" };
+  const ICON: Record<string, string> = { task: "play", payment: "wallet", approval: "sparkles", reply: "send", ticket: "refresh", ask: "alert", change: "edit", late: "clock" };
+
+  const focus = $derived(((s?.focus ?? []) as any[]).filter((f) => !done.has(key(f.commission_id, f.item))));
+  const rest = $derived(((s?.todo ?? []) as any[]).map((g) => ({ ...g, items: g.items.filter((it: any) => !done.has(key(g.commission_id, it))) })).filter((g) => g.items.length));
+  const todayLabel = new Intl.DateTimeFormat("es-MX", { weekday: "long", day: "numeric", month: "long" }).format(new Date());
+  const nd = $derived(s?.next_due);
+  const ndWhen = $derived(!nd ? "" : nd.days_left === 0 ? "Hoy" : nd.days_left === 1 ? "Mañana" : `${nd.days_left} días`);
+  const EXAMPLES = ["¿Qué debemos entregar primero?", "Agenda una nueva comisión", "Resume los cambios del cliente"];
 </script>
 
-<div class="head">
-  <h1>
-    {#if !s}Cargando…{:else if count > 0}{count} {count === 1 ? "cosa por hacer" : "cosas por hacer"}.{#if first}{" "}<span class="lead">Lo primero: {first.title}.</span>{/if}{:else}Todo al día.{/if}
-  </h1>
-  {#if s}
-    <p class="metrics">
-      <span><b>{s.active}</b> comisiones activas</span>
-      <span class:warn={s.attention > 0}><b>{s.attention}</b> {s.attention === 1 ? "pendiente" : "pendientes"} de atención</span>
-      <span><b>{s.upcoming_week}</b> {s.upcoming_week === 1 ? "entrega" : "entregas"} esta semana</span>
-    </p>
-  {/if}
-</div>
-
-<div class="agent">
-  <AgentBar placeholder="Pídele algo al agente: «Ya terminé la animación de Luna», «Esta semana solo puedo una hora al día»…" />
-  <div class="examples">
-    {#each EXAMPLES as e}<button class="ex press" disabled={agent.running} onclick={() => ask(e)}>{e}</button>{/each}
+{#snippet row(cid: number | null, title: string | null, it: any)}
+  <div class="item" out:slide={{ duration: ms(220) }}>
+    <span class="ic {it.kind}"><Icon name={ICON[it.kind] ?? "dot"} size={15} /></span>
+    <button class="tx" onclick={() => cid && openCommission(cid)} disabled={!cid}>
+      <span class="t" title={it.text}>{it.text}</span>
+      <span class="sub">{[title, it.kind === "task" ? it.member : null, it.kind === "reply" && it.since ? `escribió el ${dateTime(it.since)}` : null, it.kind === "task" && it.when !== "hoy" ? `programada ${it.when}` : null, it.kind === "task" && it.bucket === "blocked" ? "bloqueada" : null].filter(Boolean).join(", ")}</span>
+    </button>
+    {#if it.kind === "approval"}<button class="btn sm ghost" onclick={() => reject(cid, it)}>Descartar</button>{/if}
+    <button class="btn sm" class:primary={it.kind === "approval"} onclick={() => act(cid, it)}>{ACTION[it.kind] ?? "Abrir"}</button>
   </div>
-</div>
+{/snippet}
+
+<header class="head">
+  <h1>{todayLabel.charAt(0).toUpperCase() + todayLabel.slice(1)}</h1>
+  {#if s}<p class="muted">{app.settings.owner_name ? `${app.settings.owner_name}. ` : ""}{focus.length ? `${focus.length === 1 ? "Un proyecto pide" : `${focus.length} proyectos piden`} atención hoy.` : "No hay nada que deba hacerse hoy."}</p>{/if}
+</header>
 
 {#if s}
-  <div class="layout">
-    <section class="todo">
-      <h2>Qué tenemos que hacer</h2>
-      {#each todo as g (g.commission_id ?? g.title)}
-        {@const items = visible(g)}
-        {#if items.length}
-          <article class="group" transition:fade={{ duration: 180 }}>
-            <button class="gh" onclick={() => g.commission_id && openCommission(g.commission_id)} disabled={!g.commission_id}>
-              <span class="gt">{g.title}</span>
-              {#if g.client}<span class="muted">{g.client}</span>{/if}
-              <span class="grow"></span>
-              {#if g.days_left != null}<span class="when" class:late={g.late || g.days_left < 0} class:soon={!g.late && g.days_left >= 0 && g.days_left <= 3}>{g.late && g.days_left >= 0 ? "no llega a tiempo" : due(g.days_left)}</span>{/if}
-            </button>
-            {#each items as it (key(g, it))}
-              <div class="item" out:slide={{ duration: 200 }}>
-                <span class="ic {it.kind}"><Icon name={ICON[it.kind] ?? "dot"} size={13} /></span>
-                <span class="tx">
-                  <span class="t" title={it.text}>{it.kind === "task" ? `Continuar: ${it.text}` : it.text}</span>
-                  {#if it.kind === "task"}<span class="sub">{#if it.member}<i class="mdot" style="background: {it.color ?? 'var(--blue)'}"></i>{/if}{[it.member, it.when, `${it.hours} h`].filter(Boolean).join(", ")}</span>
-                  {:else if it.hint}<span class="sub">{it.hint}</span>
-                  {:else if it.since}<span class="sub">Escribió el {dateTime(it.since)}</span>{/if}
-                </span>
-                {#if it.kind === "approval"}<button class="btn sm ghost press" onclick={() => reject(g, it)}>Descartar</button>{/if}
-                <button class="btn sm press" class:primary={it.kind === "approval"} onclick={() => act(g, it)}>{ACTION[it.kind] ?? "Abrir"}</button>
-              </div>
-            {/each}
-          </article>
-        {/if}
+  <div class="brief">
+    <section class="today" aria-label="Qué hacer hoy">
+      <h2>Qué hacer hoy</h2>
+      {#if !all}
+        {#each focus.slice(0, 4) as f (key(f.commission_id, f.item))}
+          {@render row(f.commission_id, f.commission_id ? f.title : null, f.item)}
+        {:else}
+          <p class="calm"><Icon name="check" size={18} />Todo al día. Lo programado para más adelante está en el Calendario.</p>
+        {/each}
       {:else}
-        <div class="empty">
-          <Icon name="check" size={26} />
-          <span>Nada pendiente. Cuando llegue un ticket nuevo o el agente detecte algo, aparecerá aquí.</span>
+        <div class="full">
+          {#each rest as g (g.commission_id ?? g.title)}
+            {#each g.items as it (key(g.commission_id, it))}{@render row(g.commission_id, g.title, it)}{/each}
+          {/each}
         </div>
-      {/each}
+      {/if}
+      <footer>
+        <span class="muted small">
+          {s.tasks.now} {s.tasks.now === 1 ? "tarea para ahora" : "tareas para ahora"}, {s.tasks.later} más adelante, {s.tasks.blocked} {s.tasks.blocked === 1 ? "bloqueada" : "bloqueadas"} y {s.tasks.done} {s.tasks.done === 1 ? "terminada" : "terminadas"}.
+        </span>
+        {#if rest.length > focus.slice(0, 4).length || all}<button class="lnk" onclick={() => (all = !all)}>{all ? "Ver solo lo de hoy" : "Ver todo lo pendiente"}</button>{/if}
+      </footer>
     </section>
 
-    <aside class="rail">
-      <section>
-        <div class="rh"><h2>{showFinished ? "Finalizadas" : "Comisiones activas"}</h2><button class="lnk" onclick={() => (showFinished = !showFinished)}>{showFinished ? "Ver activas" : "Ver finalizadas"}</button></div>
-        {#each list as c (c.id)}
-          <button class="row-c" onclick={() => openCommission(c.id)}>
-            <span class="tx">
-              <span class="t" title={c.title}>{c.title}</span>
-              <span class="sub" title={c.next ?? ""}>{c.client ?? "Sin cliente"}{c.next ? `. Siguiente: ${c.next}` : ""}</span>
-            </span>
-            <span class="side">
-              <span class="st" class:late={c.late}>{c.status_label}</span>
-              {#if c.due}<span class="sub">{new Date(c.due + "T12:00:00").toLocaleDateString("es-MX", { day: "numeric", month: "short" })}</span>{/if}
-            </span>
-          </button>
-        {:else}<p class="muted small">{showFinished ? "Aún no hay comisiones finalizadas." : "Sin comisiones activas."}</p>{/each}
-      </section>
-
-      {#if s.waiting.length}
-        <section>
-          <h2>Esperan respuesta</h2>
-          {#each s.waiting as w}
-            <button class="row-c" onclick={() => run(api.call("open_url", { url: w.url }))}>
-              {#if w.avatar}<img class="av" src={w.avatar} alt="" loading="lazy" />{:else}<span class="av">{w.client.slice(0, 1).toUpperCase()}</span>{/if}
-              <span class="tx"><span class="t">{w.client}</span><span class="sub">desde el {dateTime(w.since)}</span></span>
-              <Icon name="external" size={13} />
-            </button>
-          {/each}
-        </section>
-      {/if}
-
-      {#if s.upcoming.length}
-        <section>
-          <h2>Próximas entregas</h2>
-          {#each s.upcoming as u (u.id)}
-            <button class="row-c" onclick={() => openCommission(u.id)}>
-              <span class="tx"><span class="t" title={u.title}>{u.title}</span></span>
-              <span class="when" class:late={u.late || u.days_left < 0} class:soon={u.days_left >= 0 && u.days_left <= 3}>{u.label}</span>
-            </button>
-          {/each}
-        </section>
-      {/if}
-
-      {#if s.changes.length}
-        <details class="changes" open>
-          <summary><h2>Desde tu última visita</h2></summary>
-          {#each s.changes as c}<p class="small"><span class="muted">{dateTime(c.at)}</span> {c.text}</p>{/each}
-        </details>
-      {/if}
-    </aside>
+    <div class="figures">
+      <button class="next-due" disabled={!nd} onclick={() => nd && openCommission(nd.id)}>
+        <span class="label">Próxima entrega</span>
+        {#if nd}
+          <span class="big">{ndWhen}</span>
+          <span class="ellipsis name">{nd.title}</span>
+          <span class="muted small">{date(nd.due)}</span>
+        {:else}
+          <span class="big dim">Sin fecha</span>
+          <span class="muted small">Ninguna entrega confirmada por delante.</span>
+        {/if}
+      </button>
+      <button class="fig" onclick={() => { clear(); }}><span class="big">{s.active}</span><span class="label">{s.active === 1 ? "comisión activa" : "comisiones activas"}</span></button>
+      <button class="fig" class:alarm={s.urgent > 0} disabled={!s.urgent} onclick={() => (all = true)}><span class="big">{s.urgent}</span><span class="label">{s.urgent === 1 ? "asunto urgente" : "asuntos urgentes"}</span></button>
+    </div>
   </div>
+
+  <div class="agent">
+    <AgentBar placeholder="Dile a Gemini qué ha pasado o qué necesitas" />
+    <div class="examples">
+      {#each EXAMPLES as e}<button class="ex press" disabled={agent.running} onclick={() => ask(e)}>{e}</button>{/each}
+    </div>
+  </div>
+
+  <div class="filters">
+    <div class="chips" role="tablist" aria-label="Estado de las comisiones">
+      {#each GROUPS as [k, l]}
+        <button role="tab" aria-selected={group === k} class:on={group === k} class:warn={k === "late" && counts[k] > 0} onclick={() => (group = k)}>{l}<b>{counts[k]}</b></button>
+      {/each}
+    </div>
+    <div class="selects">
+      <select class="select sm" class:used={member} bind:value={member} aria-label="Integrante responsable"><option value="">Cualquier integrante</option>{#each members as m}<option value={m}>{m}</option>{/each}</select>
+      <select class="select sm" class:used={type} bind:value={type} aria-label="Tipo de comisión"><option value="">Cualquier tipo</option>{#each types as t}<option value={t}>{t}</option>{/each}</select>
+      <select class="select sm" class:used={due} bind:value={due} aria-label="Fecha de entrega"><option value="">Cualquier fecha</option><option value="past">Fecha pasada</option><option value="7">En 7 días</option><option value="30">En 30 días</option><option value="none">Sin fecha</option></select>
+    </div>
+  </div>
+
+  <div class="grid-c">
+    {#each shown as c, i (c.id)}
+      <div class="slot" class:enter={entering} style="animation-delay: {Math.min(i, 7) * (34 - Math.min(i, 7) * 2)}ms" animate:flip={{ duration: ms(260) }}>
+        <CommissionCard {c} />
+      </div>
+    {/each}
+  </div>
+  {#if !shown.length}
+    <div class="empty">
+      <Icon name="film" size={30} />
+      {#if filtered}<span>Ninguna comisión coincide con estos filtros.</span><button class="btn" onclick={clear}>Quitar filtros</button>
+      {:else}<span>Aún no hay comisiones. Llegarán solas desde los tickets de Discord, o crea la primera con Ctrl+N.</span><button class="btn" onclick={() => go("settings", { tab: "integrations" })}>Conectar Discord</button>{/if}
+    </div>
+  {/if}
+
+  {#if s.changes.length}
+    <details class="changes">
+      <summary>Desde tu última visita: {s.changes.length} {s.changes.length === 1 ? "cambio" : "cambios"}</summary>
+      {#each s.changes as c}<p class="small"><span class="muted">{dateTime(c.at)}</span> {c.text}</p>{/each}
+    </details>
+  {/if}
+{:else}
+  <div class="grid-c">{#each [1, 2, 3, 4] as i (i)}<div class="skel"></div>{/each}</div>
 {/if}
 
 <style>
-  .head { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
-  h1 { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; max-width: 70ch; }
-  .lead { color: var(--text-2); font-weight: 400; }
-  .metrics { display: flex; gap: 22px; margin: 0; color: var(--text-2); flex-wrap: wrap; }
-  .metrics b { color: var(--text); font-weight: 600; }
-  .metrics .warn b { color: var(--amber); }
-  .agent { display: flex; flex-direction: column; gap: 8px; margin-bottom: 20px; }
-  .examples { display: flex; gap: 6px; flex-wrap: wrap; }
-  .ex { height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text-2); font-size: 12px; cursor: pointer; transition: color 0.15s var(--ease), border-color 0.15s var(--ease); }
-  .ex:hover:not(:disabled) { color: var(--text); border-color: var(--line-strong); }
-  .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); gap: 28px; align-items: start; min-height: 0; }
-  h2 { font-size: 13px; font-weight: 600; color: var(--text-2); margin: 0 0 8px; }
-  .todo { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-  .group { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
-  .gh { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 12px 14px 8px; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; min-width: 0; }
-  .gh:disabled { cursor: default; }
-  .gh:hover:not(:disabled) .gt { color: var(--blue-2); }
-  .gt { font-size: 15px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color 0.15s var(--ease); }
-  .gh .muted { white-space: nowrap; flex: none; }
-  .when { font-size: 12px; color: var(--text-2); white-space: nowrap; flex: none; }
-  .when.soon { color: var(--amber); }
-  .when.late { color: var(--red); }
-  .item { display: flex; align-items: center; gap: 12px; padding: 9px 14px; border-top: 1px solid var(--line); min-width: 0; }
-  .ic { width: 26px; height: 26px; flex: none; display: grid; place-items: center; border-radius: 8px; background: var(--surface-2); color: var(--text-2); }
-  .ic.approval { color: var(--blue-2); background: var(--blue-soft); }
+  .head { margin-bottom: 20px; }
+  .head p { margin: 4px 0 0; }
+  .brief { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: stretch; }
+  .today { display: flex; flex-direction: column; min-width: 0; padding: 18px 20px 14px; border-radius: 18px; background: var(--surface); border: 1px solid var(--line); }
+  .today h2 { margin-bottom: 6px; }
+  .full { max-height: 360px; overflow: auto; }
+  .item { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+  .ic { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: 10px; background: var(--surface-3); color: var(--text-2); }
+  .ic.approval, .ic.task { color: var(--blue-2); background: var(--blue-soft); }
   .ic.payment, .ic.reply { color: var(--amber); background: var(--amber-soft); }
-  .ic.ticket { color: var(--red); background: var(--red-soft); }
-  .tx { display: flex; flex-direction: column; min-width: 0; flex: 1; }
-  .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 5px; }
-  .mdot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
-  .item .btn { flex: none; }
-  .rail { display: flex; flex-direction: column; gap: 22px; min-width: 0; position: sticky; top: 0; }
-  .rh { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-  .lnk { border: 0; background: none; color: var(--blue-2); font-size: 12px; cursor: pointer; padding: 0; }
-  .row-c { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 8px; margin: 0 -8px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: left; cursor: pointer; min-width: 0; transition: background 0.15s var(--ease); }
-  .row-c:hover { background: var(--hover); }
-  .row-c .side { display: flex; flex-direction: column; align-items: flex-end; flex: none; }
-  .st { font-size: 12px; color: var(--text-2); white-space: nowrap; }
-  .st.late { color: var(--red); }
-  .av { width: 26px; height: 26px; border-radius: 50%; flex: none; display: grid; place-items: center; background: var(--surface-3); font-size: 12px; font-weight: 600; object-fit: cover; }
-  .changes summary { list-style: none; cursor: pointer; }
-  .changes p { margin: 4px 0; }
-  @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; } .rail { position: static; } }
+  .ic.late { color: var(--red); background: var(--red-soft); }
+  .ic.ticket, .ic.change { color: var(--orange); background: var(--orange-soft); }
+  .tx { display: flex; flex-direction: column; min-width: 0; flex: 1; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; color: inherit; }
+  .tx:disabled { cursor: default; }
+  .t, .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sub { font-size: 12.5px; color: var(--muted); }
+  .calm { display: flex; align-items: center; gap: 10px; color: var(--text-2); margin: 10px 0; }
+  .calm :global(svg) { color: var(--green); flex: none; }
+  .today footer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: auto; padding-top: 10px; }
+  .lnk { border: 0; background: none; color: var(--blue-2); font-size: 13px; cursor: pointer; padding: 0; }
+
+  .figures { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr auto; gap: 12px; }
+  .next-due, .fig { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; text-align: left; color: inherit; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); cursor: pointer; transition: border-color 0.15s var(--ease), transform 0.12s var(--ease); }
+  .next-due:disabled, .fig:disabled { cursor: default; }
+  .next-due:not(:disabled):hover, .fig:not(:disabled):hover { border-color: var(--line-strong); }
+  .next-due:not(:disabled):active, .fig:not(:disabled):active { transform: scale(0.98); }
+  .next-due { grid-column: 1 / -1; justify-content: center; padding: 16px 20px; background: linear-gradient(150deg, var(--blue-soft), var(--surface) 70%); }
+  .next-due .name { max-width: 100%; font-weight: 600; }
+  .big { font-family: var(--display); font-size: 40px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .big.dim { color: var(--muted); font-size: 28px; }
+  .label { font-size: 13px; color: var(--muted); }
+  .fig { padding: 12px 16px; }
+  .fig .big { font-size: 30px; }
+  .fig.alarm .big { color: var(--orange); }
+
+  .agent { margin: 14px 0 22px; display: flex; flex-direction: column; }
+  .examples { display: flex; gap: 6px; flex-wrap: wrap; max-height: 0; overflow: hidden; opacity: 0; transition: max-height 0.22s var(--ease), opacity 0.18s var(--ease); }
+  .agent:focus-within .examples { max-height: 80px; opacity: 1; padding-top: 8px; }
+  .ex { height: 28px; padding: 0 12px; border-radius: 14px; border: 1px solid var(--line-strong); background: transparent; color: var(--text-2); font-size: 12.5px; cursor: pointer; }
+  .ex:hover:not(:disabled) { color: var(--text); background: var(--hover); }
+
+  .filters { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; padding: 12px 0; margin-bottom: 6px; background: var(--bg); }
+  .chips { display: flex; gap: 4px; flex-wrap: wrap; min-width: 0; }
+  .chips button { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 13px; border: 1px solid transparent; border-radius: 17px; background: transparent; color: var(--text-2); cursor: pointer; white-space: nowrap; transition: background-color 0.18s var(--ease), color 0.18s var(--ease), transform 0.1s var(--ease); }
+  .chips button:hover { background: var(--hover); color: var(--text); }
+  .chips button:active { transform: scale(0.96); }
+  .chips button.on { background: var(--text); color: var(--bg); font-weight: 600; }
+  .chips b { font-family: var(--display); font-weight: 600; font-size: 13px; opacity: 0.6; font-variant-numeric: tabular-nums; }
+  .chips .warn:not(.on) b { color: var(--red); opacity: 1; }
+  .selects { display: flex; gap: 8px; flex-wrap: wrap; }
+  .selects .select { width: 180px; }
+  .selects .used { border-color: var(--blue); }
+
+  .grid-c { display: grid; grid-template-columns: repeat(auto-fill, minmax(262px, 1fr)); gap: 16px; }
+  .slot { min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 380px; }
+  .slot.enter { content-visibility: visible; animation: riseIn 0.28s var(--ease) both; }
+  .skel { height: 340px; border-radius: 16px; background: var(--surface); }
+  .changes { margin-top: 22px; color: var(--text-2); }
+  .changes summary { cursor: pointer; font-size: 13px; }
+  .changes p { margin: 6px 0; }
+
+  @media (max-width: 1080px) {
+    .brief { grid-template-columns: 1fr; }
+    .figures { grid-template-columns: 1.6fr 1fr 1fr; grid-template-rows: auto; }
+    .next-due { grid-column: auto; }
+  }
 </style>
