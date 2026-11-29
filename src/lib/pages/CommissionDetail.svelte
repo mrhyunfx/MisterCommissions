@@ -172,7 +172,14 @@
         <div class="card kpi"><span class="label">Saldo pendiente</span><span class="value small-v" style="color: {c.fin.balance === '0.00' ? 'var(--green)' : 'var(--orange)'}">{money(c.fin.balance, c.currency)}</span><span class="sub">{c.fin.unconfirmed !== "0.00" ? `${money(c.fin.unconfirmed)} sin confirmar` : "todo confirmado"}</span></div>
       </div>
       <div class="card" style="margin: 12px 0">
-        <div class="row between small"><span>Progreso <b>{c.progress}%</b></span><span class="muted">{c.tasks_total ? "calculado con el peso de las tareas" : "manual (sin tareas)"}</span></div>
+        <div class="row between small"><span>Avance de tareas <b>{c.progress}%</b> <span class="muted">({c.tasks_done}/{c.tasks_total}{c.open_hours ? ` · ${c.open_hours} h pendientes` : ""})</span></span><span class="muted">{c.tasks_total ? "independiente del estado de producción" : "manual (sin tareas)"}</span></div>
+        {#if c.progress_mismatch}
+          <div class="alert amber small" style="margin-top: 8px; align-items: center">
+            <span class="grow">El estado de producción dice «finalizada», pero quedan {c.tasks_total - c.tasks_done} tareas abiertas. No se marcan solas: confírmalo tú.</span>
+            <button class="btn sm" onclick={async () => { if ((await run(api.call("commission_confirm_tasks", { id: c!.id }), "Tareas confirmadas como hechas")) !== undefined) bump(); }}>Sí, están hechas</button>
+            <button class="btn sm ghost" onclick={() => save({ status: "in_progress" })}>Sigue en proceso</button>
+          </div>
+        {/if}
         {#if c.tasks_total}
           <div class="progress" style="margin-top: 8px"><i style="width: {c.progress}%"></i></div>
         {:else}

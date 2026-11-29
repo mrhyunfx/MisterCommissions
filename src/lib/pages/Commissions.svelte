@@ -15,6 +15,20 @@
   };
   const GROUP_LABEL: [string, string][] = [["active", "Activas"], ["pending", "Pendientes"], ["finished", "Finalizadas"], ["paused", "Pausadas"], ["cancelled", "Canceladas"], ["all", "Todas"]];
 
+  // Anchos de columna ajustables arrastrando el borde del encabezado (se recuerdan en este equipo).
+  const DEFAULT_W = [96, 180, 110, 96, 104, 112, 92, 92, 92, 84];
+  let widths = $state<number[]>((() => { try { const v = JSON.parse(localStorage.getItem("mc.cols2") ?? "null"); return Array.isArray(v) && v.length === DEFAULT_W.length ? v : DEFAULT_W; } catch { return DEFAULT_W; } })());
+  const cols = $derived(widths.map((w, i) => (i === 1 ? `minmax(${w}px, 1fr)` : `${w}px`)).join(" "));
+  function resize(i: number, e: PointerEvent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const x0 = e.clientX, w0 = widths[i];
+    const move = (ev: PointerEvent) => { widths[i] = Math.max(60, Math.min(700, w0 + ev.clientX - x0)); };
+    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); try { localStorage.setItem("mc.cols2", JSON.stringify(widths)); } catch {} };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  }
+
   let group = $state<string>(app.pageArgs.group ?? "all");
   let search = $state("");
   let category = $state<string | number>("");
@@ -130,30 +144,28 @@
 </div>
 
 {#if view === "table"}
-  <div class="table grow" style="--cols: 96px minmax(200px, 2.2fr) minmax(120px, 1fr) 150px 140px 110px 90px 110px 110px">
+  <div class="table grow" style="--cols: {cols}">
     <div class="thead" style="grid-template-columns: var(--cols)">
-      <button onclick={() => sortBy("code")}>Folio</button>
-      <button onclick={() => sortBy("title")}>Proyecto</button>
-      <span>Categoría</span>
-      <button onclick={() => sortBy("status")}>Producción</button>
-      <span>Pago</span>
-      <button onclick={() => sortBy("due_date")}>Entrega{order === "due_date" ? (desc ? " ↓" : " ↑") : ""}</button>
-      <button onclick={() => sortBy("progress")}>Progreso</button>
-      <button class="right" onclick={() => sortBy("price")}>Precio</button>
-      <span class="right">Saldo</span>
+      {#each [["code", "Folio"], ["title", "Proyecto"], ["", "Categoría"], ["", "Responsable"], ["status", "Producción"], ["", "Pago"], ["due_date", "Entrega"], ["progress", "Tareas"], ["price", "Precio"], ["", "Saldo"]] as [k, l], i}
+        <span class="th" class:right={i >= 8}>
+          {#if k}<button onclick={() => sortBy(k)}>{l}{order === k ? (desc ? " ↓" : " ↑") : ""}</button>{:else}<span>{l}</span>{/if}
+          <span class="grip" role="separator" aria-label="Ajustar ancho" onpointerdown={(e) => resize(i, e)}></span>
+        </span>
+      {/each}
     </div>
-    <Virtual items={rows} onend={more}>
+    <Virtual items={rows} rowHeight={58} onend={more}>
       {#snippet row(r: Row)}
         {@const dd = daysUntil(r.due_date)}
         {@const late = dd !== null && dd < 0 && !["finished", "delivered", "cancelled"].includes(r.status)}
-        <div class="trow" class:sel={app.drawer?.id === r.id} style="grid-template-columns: var(--cols)" role="button" tabindex="0" onclick={() => openCommission(r.id)} onkeydown={(e) => e.key === "Enter" && openCommission(r.id)}>
-          <span class="mono muted">{r.code}</span>
-          <span class="col" style="gap: 0"><b class="ellipsis">{r.title}</b><span class="tiny muted ellipsis">{r.client_name ?? "Sin cliente"}{r.priority !== "normal" ? ` · ${opts("commissions", "priority").find((o) => o[0] === r.priority)?.[1]}` : ""}</span></span>
+        <div class="trow" class:sel={app.drawer?.id === r.id} style="grid-template-columns: var(--cols); height: 58px" role="button" tabindex="0" onclick={() => openCommission(r.id)} onkeydown={(e) => e.key === "Enter" && openCommission(r.id)}>
+          <span class="mono muted nowrap">{r.code}</span>
+          <span class="col" style="gap: 0; min-width: 0"><b class="clamp" title={r.title}>{r.title}{#if r.discord_channel_id}<span class="dc" title="Tiene ticket de Discord"> ◆</span>{/if}</b><span class="tiny muted ellipsis">{r.client_name ?? "Sin cliente"}{r.priority !== "normal" ? ` · ${opts("commissions", "priority").find((o) => o[0] === r.priority)?.[1]}` : ""}</span></span>
           <span class="row ellipsis small"><i class="sw" style="background: {r.category_color ?? 'var(--muted)'}"></i><span class="ellipsis">{r.category_name ?? "—"}</span></span>
+          <span class="small ellipsis">{r.member_name ?? "—"}</span>
           <span><span class="chip {STATUS_COLOR[r.status]}"><span class="dot"></span>{statuses.find((s) => s[0] === r.status)?.[1]}</span></span>
           <span><span class="chip {FIN_COLOR[r.fin.status]}">{finLabel(r.fin.status)}</span></span>
           <span class="small" class:late>{date(r.due_date, true)}{#if dd !== null && !["finished", "delivered", "cancelled"].includes(r.status)}<span class="tiny muted"> · {relDays(dd)}</span>{/if}</span>
-          <span class="col" style="gap: 3px"><span class="tiny muted">{r.progress}%</span><div class="progress"><i style="width: {r.progress}%"></i></div></span>
+          <span class="col" style="gap: 3px" title={r.progress_mismatch ? "Declarada como finalizada, pero sus tareas no están completas" : `${r.tasks_done}/${r.tasks_total} tareas · ${r.open_hours} h pendientes`}><span class="tiny" class:warn={r.progress_mismatch} class:muted={!r.progress_mismatch}>{r.progress}%{r.progress_mismatch ? " ⚠" : ""}{r.open_hours ? ` · ${r.open_hours} h` : ""}</span><div class="progress"><i style="width: {r.progress}%"></i></div></span>
           <span class="right num small">{money(r.price, r.currency)}</span>
           <span class="right num small" class:due={r.fin.balance !== "0.00"}>{money(r.fin.balance)}</span>
         </div>
@@ -168,8 +180,9 @@
       <div class="card ccard" role="button" tabindex="0" onclick={() => openCommission(r.id)} onkeydown={(e) => e.key === "Enter" && openCommission(r.id)}>
         <div class="row between"><span class="mono tiny muted">{r.code}</span><span class="chip {STATUS_COLOR[r.status]}"><span class="dot"></span>{statuses.find((s) => s[0] === r.status)?.[1]}</span></div>
         <b class="title">{r.title}</b>
-        <span class="small muted ellipsis">{r.client_name ?? "Sin cliente"} · {r.category_name ?? "Sin categoría"}</span>
+        <span class="small muted ellipsis">{r.client_name ?? "Sin cliente"} · {r.category_name ?? "Sin categoría"}{r.member_name ? ` · ${r.member_name}` : ""}</span>
         <div class="progress"><i style="width: {r.progress}%"></i></div>
+        <span class="tiny" class:warn={r.progress_mismatch} class:muted={!r.progress_mismatch}>Tareas {r.tasks_done}/{r.tasks_total} ({r.progress}%){r.progress_mismatch ? " ⚠ no coincide con «finalizada»" : ""}{r.open_hours ? ` · ${r.open_hours} h pendientes` : ""}</span>
         <div class="row between small">
           <span class:late={dd !== null && dd < 0 && !["finished", "delivered", "cancelled"].includes(r.status)}>{r.due_date ? `${date(r.due_date, true)} · ${relDays(dd)}` : "Sin fecha"}</span>
           <span class="chip {FIN_COLOR[r.fin.status]}">{finLabel(r.fin.status)}</span>
@@ -212,6 +225,14 @@
   .search .input { padding-left: 32px; }
   .sw { width: 8px; height: 8px; border-radius: 2px; flex: none; }
   .late { color: var(--red); }
+  .warn { color: var(--amber); }
+  .clamp { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.25; }
+  .dc { color: var(--blue-2); font-size: 10px; }
+  .nowrap { white-space: nowrap; font-size: 11.5px; }
+  .th { position: relative; display: flex; align-items: center; min-width: 0; }
+  .th.right { justify-content: flex-end; }
+  .grip { position: absolute; right: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; }
+  .grip:hover { background: linear-gradient(90deg, transparent 3px, var(--blue) 3px, var(--blue) 5px, transparent 5px); }
   .due { color: var(--orange); }
   .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; align-content: start; }
   .ccard { display: flex; flex-direction: column; gap: 8px; cursor: pointer; transition: border-color 0.15s; }

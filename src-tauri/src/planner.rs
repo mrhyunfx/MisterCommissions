@@ -366,6 +366,27 @@ pub fn calendar(conn: &Connection, from: NaiveDate, to: NaiveDate) -> R<Value> {
         gantt.push(json!({"id": id, "title": title, "start": start, "due": due, "status": status, "color": color, "progress": progress,
             "projected_finish": p.and_then(|p| p.projected_finish), "late": p.is_some_and(|p| p.late)}));
     }
+    // Plan de producción por integrante (determinista): una entrada por día de trabajo de cada tarea, con su color.
+    // Las comisiones sin entrega confirmada muestran su fin previsto como fecha interna, nunca como compromiso.
+    let (pp, _) = crate::production::plan(conn, today)?;
+    let mut st = conn.prepare("SELECT id, name, color FROM members WHERE deleted_at IS NULL")?;
+    let members: std::collections::HashMap<i64, (String, Option<String>)> =
+        st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<Result<_, _>>()?;
+    for t in &pp.tasks {
+        let (Some(s), Some(f)) = (t.start, t.finish) else { continue };
+        let mut d = s.max(from);
+        let m = t.member_id.and_then(|id| members.get(&id));
+        while d <= f.min(to) {
+            items.push(json!({"type": "work", "date": d, "title": t.title, "commission": t.commission, "commission_id": t.commission_id, "task_id": t.id,
+                "hours": t.hours, "member": m.map(|m| m.0.clone()), "color": m.and_then(|m| m.1.clone()), "first_day": d == s}));
+            d += chrono::Duration::days(1);
+        }
+    }
+    for c in pp.commissions.iter().filter(|c| c.due.is_none()) {
+        if let Some(p) = c.projected_finish.filter(|p| *p >= from && *p <= to) {
+            items.push(json!({"type": "projected", "date": p, "title": c.title, "commission_id": c.id}));
+        }
+    }
     for e in load_events(conn)? {
         for (s, en) in occurrences(&e, from, to) {
             items.push(json!({"type": "event", "event_id": e.id, "kind": e.kind, "title": e.title, "start": schema::fmt_dt(s), "end": schema::fmt_dt(en),
@@ -432,6 +453,20 @@ pub fn ics(conn: &Connection) -> R<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_shows_planned_work_and_internal_finish() {
+        let c = crate::db::open_memory().unwrap();
+        // Comisión sin fecha confirmada (típica de Discord): aun así su trabajo aparece en el calendario.
+        crate::tools::execute(&c, "create_commission", &serde_json::json!({"title": "Lyric Nova", "tasks": [{"title": "Animación", "hours": 6}]})).unwrap();
+        let today = schema::today();
+        let v = calendar(&c, today, today + chrono::Duration::days(30)).unwrap();
+        let items = v["items"].as_array().unwrap();
+        assert!(items.iter().any(|i| i["type"] == "work" && i["title"] == "Animación" && i["member"].is_string()), "{items:?}");
+        assert!(items.iter().any(|i| i["type"] == "projected"), "fin previsto interno, sin inventar entrega");
+        assert!(!items.iter().any(|i| i["type"] == "due"));
+    }
+
     fn d(s: &str) -> NaiveDate {
         schema::parse_date(s).unwrap()
     }

@@ -95,6 +95,7 @@ pub fn defs() -> Vec<ToolDef> {
         ToolDef { name: "detect_deadline_conflicts", write: false, description: "Late or at-risk deliveries, same-day deliveries, deliveries on blocked days, with proposals.", params: obj(json!({}), &[]) },
         ToolDef { name: "get_project_history", write: false, description: "Past finished projects (hours, price, revisions) and per-category statistics.", params: obj(json!({"client_id": t("integer"), "category_id": t("integer"), "limit": t("integer")}), &[]) },
         ToolDef { name: "record_change_request", write: true, description: "Register a client change request on a commission: note, optional new tasks, revision count. If extra_work is true it flags it as out of the original budget and creates a reminder to send an additional quote.", params: obj(json!({"commission_id": t("integer"), "summary": t("string"), "is_revision": t("boolean"), "extra_work": t("boolean"), "new_tasks": strs(), "new_references": strs()}), &["commission_id", "summary"]) },
+        ToolDef { name: "get_discord_tickets", write: false, description: "Discord tickets with their client, linked commission and processing state. Filter: unanswered (clients waiting for a reply), without_commission (tickets not linked to any commission), attention (processing problems) or all.", params: obj(json!({"filter": en(&["unanswered", "without_commission", "attention", "all"])}), &[]) },
         // Solo escribe metadatos del ticket (no datos del negocio): se ejecuta siempre, también en modo supervisado.
         ToolDef { name: "link_discord_ticket", write: false, description: "Finish every Discord ticket item with this: link the ticket to its client and commission and store the cumulative summary, missing information, problems and who must act next.", params: obj(json!({"ticket_id": t("integer"), "client_id": t("integer"), "commission_id": t("integer"), "summary": t("string"), "missing_info": strs(), "problems": strs(), "waiting_on": en(&["client", "team", "none"])}), &["ticket_id", "summary"]) },
     ]
@@ -495,6 +496,24 @@ pub fn execute(conn: &Connection, name: &str, a: &Value) -> R<Outcome> {
         "get_project_history" => out(history(conn, i(a, "client_id"), i(a, "category_id"), i(a, "limit").unwrap_or(10))?, None),
         "record_change_request" => change_request(conn, a),
         "link_discord_ticket" => out(crate::tickets::link(conn, a)?, None),
+        "get_discord_tickets" => {
+            let f = s(a, "filter").unwrap_or("all");
+            let all = crate::tickets::view(conn, settings::get(conn, "discord_unanswered_hours").and_then(|v| v.as_f64()).unwrap_or(12.0))?;
+            let list: Vec<Value> = all
+                .into_iter()
+                .filter(|t| t["status"] != "ignored" && t["status"] != "deleted")
+                .filter(|t| match f {
+                    "unanswered" => t["unanswered"] == true,
+                    "without_commission" => t["commission_id"].is_null() && t["finished"] != true,
+                    "attention" => ["intervention", "partial", "recoverable"].contains(&t["state"].as_str().unwrap_or("")),
+                    _ => true,
+                })
+                .take(40)
+                .map(|t| json!({"ticket_id": t["id"], "channel": t["name"], "client": t["client"].as_str().or(t["opener"].as_str()), "commission_id": t["commission_id"],
+                    "commission": t["commission_title"], "processing": t["state_label"], "last_client_message": t["last_client_at"], "unanswered": t["unanswered"], "summary": t["summary"]}))
+                .collect();
+            out(json!({"filter": f, "count": list.len(), "tickets": list}), None)
+        }
         _ => err(format!("Herramienta sin implementar: {name}")),
     }
 }

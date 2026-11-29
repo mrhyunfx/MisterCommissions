@@ -70,20 +70,22 @@
   </div>
 </div>
 
-<div class="split grow">
+<div class="split grow" class:has={!!selected} style="--ccols: minmax(220px, 1.6fr) minmax(140px, 1fr) 70px 80px 150px 110px 120px">
   <div class="table">
-    <div class="thead" style="grid-template-columns: 1.6fr 1fr 80px 110px 110px"><span>Cliente</span><span>Contacto</span><span class="right">Pedidos</span><span class="right">Total pagado</span><span class="right">Saldo</span></div>
+    <div class="thead" style="grid-template-columns: var(--ccols)"><span>Cliente</span><span>Contacto</span><span class="right">Activas</span><span class="right">Finalizadas</span><span class="right">Pagado y verificado</span><span class="right">Saldo</span><span>Última interacción</span></div>
     <Virtual items={shown}>
       {#snippet row(r: Row)}
-        <div class="trow" class:sel={selected?.id === r.id} style="grid-template-columns: 1.6fr 1fr 80px 110px 110px" role="button" tabindex="0" onclick={() => select(r)} onkeydown={(e) => e.key === "Enter" && select(r)}>
+        <div class="trow" class:sel={selected?.id === r.id} style="grid-template-columns: var(--ccols)" role="button" tabindex="0" onclick={() => select(r)} onkeydown={(e) => e.key === "Enter" && select(r)}>
           <span class="row" style="min-width: 0">
             {#if r.avatar?.startsWith("http")}<img class="av" src={r.avatar} alt="" loading="lazy" referrerpolicy="no-referrer" />{:else}<span class="av">{r.name.slice(0, 1).toUpperCase()}</span>{/if}
             <span class="col" style="gap: 0; min-width: 0"><b class="ellipsis">{r.name}</b><span><span class="chip {SEGMENT_COLOR[r.stats.segment]}">{r.stats.segment}</span>{#if r.stats.active}<span class="tiny muted"> · {r.stats.active} activas</span>{/if}</span></span>
           </span>
           <span class="small muted ellipsis">{r.discord ?? r.email ?? r.vgen ?? "—"}</span>
-          <span class="right num">{r.stats.commissions}</span>
-          <span class="right num small">{money(r.stats.total_paid, r.stats.currency)}</span>
+          <span class="right num">{r.stats.active}</span>
+          <span class="right num">{r.stats.finished}</span>
+          <span class="right num small">{money(r.stats.total_paid, r.stats.currency)}{#if r.stats.unverified_payments}<span class="tiny warn" title="Pagos declarados sin verificar"> +{r.stats.unverified_payments}?</span>{/if}</span>
           <span class="right num small" class:due={r.stats.balance !== "0.00"}>{money(r.stats.balance)}</span>
+          <span class="small muted">{r.stats.last_contact ? date(r.stats.last_contact, true) : r.stats.last_order ? date(r.stats.last_order, true) : "—"}</span>
         </div>
       {/snippet}
       {#snippet empty()}<div class="empty"><Icon name="users" size={28} /><span>Sin clientes todavía.</span></div>{/snippet}
@@ -93,9 +95,13 @@
   {#if selected}
     <aside class="card detail fade-in">
       <div class="row between">
-        <h2 class="ellipsis">{selected.name}</h2>
+        <span class="row" style="min-width: 0">
+          {#if selected.avatar?.startsWith("http")}<img class="av big" src={selected.avatar} alt="" referrerpolicy="no-referrer" />{/if}
+          <h2 class="ellipsis">{selected.name}</h2>
+        </span>
         <div class="row" style="gap: 0">
           <button class="icon-btn" title="Editar" onclick={() => { editing = selected; dupes = []; draft = { name: selected!.name, discord: selected!.discord ?? "", email: selected!.email ?? "", vgen: selected!.vgen ?? "" }; }}><Icon name="edit" /></button>
+          <button class="icon-btn" title="Cerrar" onclick={() => (selected = null)}><Icon name="x" /></button>
           <button class="icon-btn danger" title="Papelera" onclick={() => trash(selected!)}><Icon name="trash" /></button>
         </div>
       </div>
@@ -108,6 +114,8 @@
         <span><span class="muted">Primer pedido</span><br />{date(selected.stats.first_order)}</span>
         <span><span class="muted">Total pagado</span><br /><b>{money(selected.stats.total_paid, selected.stats.currency)}</b></span>
         <span><span class="muted">Saldo pendiente</span><br /><b>{money(selected.stats.balance, selected.stats.currency)}</b></span>
+        <span><span class="muted">Comisiones</span><br />{selected.stats.active} activas · {selected.stats.finished} finalizadas</span>
+        <span><span class="muted">Última interacción</span><br />{selected.stats.last_contact ? date(selected.stats.last_contact) : "—"}</span>
       </div>
       {#if selected.socials.length}<div class="row wrap">{#each selected.socials as s}<button class="chip" onclick={() => s.startsWith("http") && run(api.call("open_url", { url: s }))}>{s}</button>{/each}</div>{/if}
       {#if selected.notes}<p class="small notes">{selected.notes}</p>{/if}
@@ -143,7 +151,10 @@
 </Modal>
 
 <style>
-  .split { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 12px; min-height: 0; }
+  .split { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-height: 0; }
+  .split.has { grid-template-columns: minmax(0, 1fr) 420px; }
+  .av.big { width: 38px; height: 38px; }
+  .warn { color: var(--amber); }
   .split > .table { min-height: 0; }
   .detail { overflow: auto; }
   .av { width: 30px; height: 30px; border-radius: 50%; flex: none; display: grid; place-items: center; background: var(--surface-3); font-weight: 700; object-fit: cover; }
@@ -151,5 +162,5 @@
   .notes { white-space: pre-wrap; padding: 10px; border-radius: 8px; background: var(--surface-2); }
   .line { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 6px; border: 0; background: transparent; border-radius: 6px; cursor: pointer; text-align: left; color: inherit; }
   .line:hover { background: var(--hover); }
-  @media (max-width: 1200px) { .split { grid-template-columns: 1fr; } }
+  @media (max-width: 1200px) { .split, .split.has { grid-template-columns: 1fr; } }
 </style>

@@ -112,6 +112,146 @@ pub fn daily(conn: &Connection, today: NaiveDate) -> R<Value> {
     }))
 }
 
+/// Centro de trabajo (Dashboard): todo calculado con SQL y el planificador; útil aunque no haya cuota de IA.
+pub fn workspace(conn: &Connection, today: NaiveDate) -> R<Value> {
+    let mut d = daily(conn, today)?;
+    let (plan, _) = production::plan(conn, today)?;
+    let horizon = today + Duration::days(7);
+    let mut st = conn.prepare("SELECT id, title, priority, due_date, progress, status FROM commissions WHERE deleted_at IS NULL")?;
+    type C = (String, String, Option<String>, i64, String);
+    let info: std::collections::HashMap<i64, C> =
+        st.query_map([], |r| Ok((r.get::<_, i64>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))))?.collect::<Result<_, _>>()?;
+    let mut st = conn.prepare("SELECT id, color FROM members WHERE deleted_at IS NULL")?;
+    let colors: std::collections::HashMap<i64, Option<String>> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    // Próximas tareas de cada integrante (7 días) con proyecto, prioridad y horas.
+    if let Some(ms) = d["members"].as_array_mut() {
+        for m in ms {
+            let id = m["id"].as_i64().unwrap_or(0);
+            let next: Vec<Value> = plan
+                .tasks
+                .iter()
+                .filter(|t| t.member_id == Some(id) && t.start.is_some_and(|s| s <= horizon))
+                .take(12)
+                .map(|t| {
+                    let c = info.get(&t.commission_id);
+                    json!({"task_id": t.id, "commission_id": t.commission_id, "commission": t.commission, "title": t.title, "hours": t.hours,
+                        "start": t.start, "finish": t.finish, "priority": c.map(|c| c.1.clone()), "due": c.and_then(|c| c.2.clone())})
+                })
+                .collect();
+            let load = plan.members.iter().find(|x| x.id == id);
+            m["next"] = json!(next);
+            m["week"] = json!(load.and_then(|l| l.weeks.first().copied()));
+            m["assigned_hours"] = json!(load.map(|l| l.assigned_hours));
+            m["color"] = json!(colors.get(&id).cloned().flatten());
+        }
+    }
+    // Producción: comisiones abiertas con avance de tareas frente al estado declarado.
+    let production: Vec<Value> = plan
+        .commissions
+        .iter()
+        .take(10)
+        .map(|c| {
+            let i = info.get(&c.id);
+            json!({"id": c.id, "title": c.title, "due": c.due, "remaining_hours": c.remaining_hours, "projected_finish": c.projected_finish, "late": c.late,
+                "slack_days": c.slack_days, "progress": i.map(|x| x.3), "status": i.map(|x| x.4.clone()), "priority": i.map(|x| x.1.clone())})
+        })
+        .collect();
+    let at_risk: Vec<Value> = production.iter().filter(|c| c["late"] == true || c["slack_days"].as_i64().is_some_and(|s| s <= 1)).cloned().collect();
+    let tickets = crate::tickets::view(conn, settings::get(conn, "discord_unanswered_hours").and_then(|v| v.as_f64()).unwrap_or(12.0))?;
+    let unanswered: Vec<Value> = tickets
+        .iter()
+        .filter(|t| t["unanswered"] == true)
+        .take(8)
+        .map(|t| json!({"id": t["id"], "name": t["name"], "client": t["client"].as_str().or(t["opener"].as_str()), "since": t["last_client_at"], "url": t["url"], "commission_id": t["commission_id"]}))
+        .collect();
+    let mut st = conn.prepare("SELECT at, entity, entity_id, action FROM activity_log ORDER BY id DESC LIMIT 12")?;
+    let activity: Vec<Value> = st
+        .query_map([], |r| Ok(json!({"at": r.get::<_, String>(0)?, "entity": r.get::<_, String>(1)?, "entity_id": r.get::<_, Option<i64>>(2)?, "action": r.get::<_, String>(3)?})))?
+        .collect::<Result<_, _>>()?;
+    let unverified_n: i64 = conn.query_row("SELECT COUNT(*) FROM payments WHERE confirmed = 0 AND deleted_at IS NULL", [], |r| r.get(0))?;
+    d["production"] = json!(production);
+    d["at_risk"] = json!(at_risk);
+    d["unanswered"] = json!(unanswered);
+    d["unanswered_total"] = json!(tickets.iter().filter(|t| t["unanswered"] == true).count());
+    d["activity"] = json!(activity);
+    d["unverified_payments"] = json!(unverified_n);
+    Ok(d)
+}
+
+/// Bandeja de atención: solo lo que requiere intervención humana, agrupado por comisión.
+pub fn attention(conn: &Connection) -> R<Value> {
+    let mut groups: std::collections::BTreeMap<i64, Vec<Value>> = Default::default();
+    let mut push = |cid: Option<i64>, item: Value| groups.entry(cid.unwrap_or(0)).or_default().push(item);
+    // Acciones del agente que esperan aprobación.
+    let mut st = conn.prepare("SELECT id, run_id, tool, args, reason FROM ai_actions WHERE status = 'proposed' ORDER BY id")?;
+    for r in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?)))? {
+        let (id, run, tool, args, reason) = r?;
+        let a: Value = serde_json::from_str(&args).unwrap_or(Value::Null);
+        let what = ["price", "currency", "due_date", "status"].iter().filter_map(|k| a.get(*k).filter(|v| !v.is_null()).map(|v| format!("{k} → {}", v.as_str().map(String::from).unwrap_or(v.to_string())))).collect::<Vec<_>>().join(", ");
+        push(a["commission_id"].as_i64(), json!({"kind": "approval", "id": id, "run_id": run, "text": format!("{tool}{}", if what.is_empty() { String::new() } else { format!(": {what}") }), "reason": reason}));
+    }
+    // Pagos declarados sin verificar.
+    let mut st = conn.prepare("SELECT id, commission_id, gross, currency, date, notes FROM payments WHERE confirmed = 0 AND deleted_at IS NULL")?;
+    for r in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, Option<String>>(5)?)))? {
+        let (id, cid, amount, ccy, date, notes) = r?;
+        push(Some(cid), json!({"kind": "payment", "id": id, "text": format!("Pago declarado de {amount} {ccy}{}", date.map(|d| format!(" ({d})")).unwrap_or_default()), "detail": notes}));
+    }
+    // Tickets de Discord que necesitan intervención.
+    let mut st = conn.prepare(
+        "SELECT id, name, commission_id, proc_state, COALESCE(proc_error, ''), guild_id, channel_id FROM discord_tickets
+         WHERE status NOT IN ('deleted', 'ignored') AND proc_state IN ('intervention', 'partial', 'recoverable')",
+    )?;
+    for r in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?)))? {
+        let (id, name, cid, state, e, g, ch) = r?;
+        push(cid, json!({"kind": "ticket", "id": id, "text": format!("#{name}: {}", crate::pipeline::label(&state)), "detail": e, "url": crate::discord::link(&g, &ch)}));
+    }
+    // Comisiones abiertas con datos por confirmar, materiales faltantes, cambios o solicitudes nuevas.
+    let mut st = conn.prepare(
+        "SELECT id, status, pending_info, materials, created_at FROM commissions WHERE deleted_at IS NULL AND archived = 0 AND status NOT IN ('finished','delivered','cancelled')",
+    )?;
+    let week_ago = (schema::today() - Duration::days(7)).to_string();
+    for r in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)))? {
+        let (id, status, pending, materials, created) = r?;
+        let p: Vec<String> = serde_json::from_str(&pending).unwrap_or_default();
+        for x in p {
+            let kind = if x.to_lowercase().contains("precio") { "price" } else if x.to_lowercase().contains("fecha") { "date" } else { "info" };
+            push(Some(id), json!({"kind": kind, "text": x}));
+        }
+        if materials == "missing" {
+            push(Some(id), json!({"kind": "materials", "text": "Faltan los materiales del cliente"}));
+        }
+        if status == "changes_requested" {
+            push(Some(id), json!({"kind": "change", "text": "El cliente pidió cambios"}));
+        }
+        if schema::PENDING_STATUSES.contains(&status.as_str()) && created >= week_ago {
+            push(Some(id), json!({"kind": "new", "text": format!("Solicitud nueva ({})", label(&status))}));
+        }
+    }
+    // Elementos de la bandeja que el agente no pudo resolver solo.
+    let mut st = conn.prepare("SELECT id, commission_id, status, COALESCE(summary, content) FROM inbox WHERE deleted_at IS NULL AND status IN ('needs_input', 'error')")?;
+    for r in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))? {
+        let (id, cid, status, text) = r?;
+        push(cid, json!({"kind": if status == "error" { "error" } else { "review" }, "id": id, "text": crate::discord::clip(&text, 220)}));
+    }
+    let mut out = Vec::new();
+    for (cid, items) in groups {
+        let head = if cid == 0 {
+            json!(null)
+        } else {
+            conn.query_row(
+                "SELECT c.id, c.code, c.title, cl.name, c.status FROM commissions c LEFT JOIN clients cl ON cl.id = c.client_id WHERE c.id = ?",
+                [cid],
+                |r| Ok(json!({"id": r.get::<_, i64>(0)?, "code": r.get::<_, String>(1)?, "title": r.get::<_, String>(2)?, "client": r.get::<_, Option<String>>(3)?, "status": r.get::<_, String>(4)?})),
+            )
+            .unwrap_or(Value::Null)
+        };
+        out.push(json!({"commission": head, "items": items}));
+    }
+    // Lo que tiene aprobaciones o errores primero.
+    out.sort_by_key(|g| std::cmp::Reverse(g["items"].as_array().map(|a| a.iter().filter(|i| ["approval", "error", "ticket", "payment"].contains(&i["kind"].as_str().unwrap_or(""))).count()).unwrap_or(0)));
+    Ok(json!(out))
+}
+
 pub fn weekly(conn: &Connection, today: NaiveDate) -> R<Value> {
     let ws = finance::week_start(today);
     let (plan, _) = production::plan(conn, today)?;
@@ -163,6 +303,11 @@ mod tests {
         }
         assert!(d["next_action"].is_string());
         assert_eq!(d["members"].as_array().unwrap().len(), 2, "equipo de dos por defecto");
+        let ws = workspace(&c, today).unwrap();
+        let att = attention(&c).unwrap();
+        assert!(att.as_array().is_some_and(|a| a.iter().any(|g| g["items"].as_array().is_some_and(|i| !i.is_empty()))), "la comisión con información pendiente aparece en atención");
+        assert!(ws["members"][0]["next"].is_array() && ws["production"].as_array().is_some_and(|p| !p.is_empty()), "centro de trabajo sin IA");
+        assert!(ws["activity"].is_array() && ws["unanswered"].is_array());
         let w = weekly(&c, today).unwrap();
         assert_eq!(w["open_projects"], 1);
     }

@@ -394,7 +394,30 @@ pub fn enrich(conn: &Connection, e: &Entity, rows: &mut [Value]) -> R<()> {
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
                 let fin = finance::commission_summary(conn, id)?;
+                // Responsable: el de la comisión o, si no hay, quienes tienen asignadas sus tareas abiertas.
+                let member: Option<String> = match row["member_id"].as_i64() {
+                    Some(mid) => conn.query_row("SELECT name FROM members WHERE id = ?", [mid], |r| r.get(0)).optional()?,
+                    None => conn
+                        .query_row(
+                            "SELECT GROUP_CONCAT(name, ' · ') FROM (SELECT DISTINCT m.name FROM tasks t JOIN members m ON m.id = t.member_id WHERE t.commission_id = ? AND t.done = 0)",
+                            [id],
+                            |r| r.get(0),
+                        )
+                        .optional()?
+                        .flatten(),
+                };
+                let open_hours: f64 = conn.query_row(
+                    "SELECT COALESCE(SUM(CAST(hours AS REAL)), 0) FROM tasks WHERE commission_id = ? AND done = 0 AND parent_id IS NULL",
+                    [id],
+                    |r| r.get(0),
+                )?;
+                // Estado declarado de producción ≠ avance de tareas: se señala, nunca se «arregla» marcando tareas solas.
+                let declared_done = ["finished", "delivered"].contains(&row["status"].as_str().unwrap_or(""));
+                let mismatch = declared_done && tasks_total > 0 && tasks_done < tasks_total;
                 let m = row.as_object_mut().unwrap();
+                m.insert("member_name".into(), json!(member));
+                m.insert("open_hours".into(), json!((open_hours * 10.0).round() / 10.0));
+                m.insert("progress_mismatch".into(), json!(mismatch));
                 m.insert("client_name".into(), json!(client));
                 m.insert("category_name".into(), json!(cat.as_ref().map(|c| &c.0)));
                 m.insert("category_color".into(), json!(cat.as_ref().and_then(|c| c.1.clone())));
@@ -469,6 +492,17 @@ pub fn client_stats(conn: &Connection, id: i64) -> R<Value> {
             active += 1;
         }
     }
+    let finished = rows.iter().filter(|r| schema::DONE_STATUSES.contains(&r.1.as_str())).count();
+    // Última interacción: el mensaje más reciente del cliente en sus tickets de Discord, si los hay.
+    let last_contact: Option<String> = conn
+        .query_row("SELECT MAX(last_client_at) FROM discord_tickets WHERE client_id = ?", [id], |r| r.get(0))
+        .ok()
+        .flatten();
+    let unverified: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM payments p JOIN commissions c ON c.id = p.commission_id WHERE c.client_id = ? AND p.confirmed = 0 AND p.deleted_at IS NULL AND c.deleted_at IS NULL",
+        [id],
+        |r| r.get(0),
+    )?;
     let first = rows.iter().filter_map(|r| r.2.clone()).min();
     let last = rows.iter().filter_map(|r| r.2.clone()).max();
     let today = schema::today();
@@ -490,7 +524,7 @@ pub fn client_stats(conn: &Connection, id: i64) -> R<Value> {
         "nuevo"
     };
     Ok(json!({
-        "commissions": n, "active": active, "first_order": first, "last_order": last,
+        "commissions": n, "active": active, "finished": finished, "first_order": first, "last_order": last, "last_contact": last_contact, "unverified_payments": unverified,
         "total_paid": money::s2(paid), "balance": money::s2(balance), "currency": display.as_str(), "segment": segment,
     }))
 }

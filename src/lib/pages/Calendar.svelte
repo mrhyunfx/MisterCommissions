@@ -36,13 +36,25 @@
     app.version;
     const [f, t] = range;
     run(api.call("calendar", { from: iso(f), to: iso(t) })).then((r) => r && (data = r));
-    run(api.call("planner_overview")).then((r) => r && (overview = r));
+    run(api.call("production_overview")).then((r) => r && (overview = r));
   });
 
+  let member = $state("all");
+  let picked = $state<Date | null>(null);
+  const members = $derived([...new Set(data.items.filter((i) => i.member).map((i) => i.member))] as string[]);
+  // Orden dentro del día: entregas, inicios, eventos, trabajo planificado y fines previstos.
+  const ORDER: Record<string, number> = { due: 0, start: 1, event: 2, work: 3, projected: 4 };
   function itemsOn(d: Date) {
     const k = iso(d);
-    return data.items.filter((i) => (i.type === "event" ? i.date === k || (i.all_day && i.date <= k && i.end?.slice(0, 10) >= k) : i.date === k));
+    return data.items
+      .filter((i) => (i.type === "event" ? i.date === k || (i.all_day && i.date <= k && i.end?.slice(0, 10) >= k) : i.date === k))
+      .filter((i) => member === "all" || i.type !== "work" || i.member === member)
+      .sort((a, b) => (ORDER[a.type] ?? 9) - (ORDER[b.type] ?? 9));
   }
+  const label = (i: Row) =>
+    i.type === "work" ? `${i.member ? i.member + ": " : ""}${i.title}` : i.type === "projected" ? `Fin previsto (interno): ${i.title}` : i.title;
+  const sub = (i: Row) =>
+    i.type === "due" ? "Entrega acordada" : i.type === "start" ? "Inicio" : i.type === "work" ? `${i.commission} · ${i.hours} h en total` : i.type === "projected" ? "Sin fecha confirmada con el cliente: estimación interna" : `${opts("calendar_events", "kind").find((o) => o[0] === i.kind)?.[1]}${i.all_day ? " · todo el día" : ` · ${time(i.start)}–${time(i.end)}`}${i.recurring ? " · semanal" : ""}`;
   function shift(n: number) {
     const d = new Date(cursor);
     if (view === "month") d.setMonth(d.getMonth() + n);
@@ -85,8 +97,9 @@
 </script>
 
 <div class="page-head">
-  <div><h1>{title.charAt(0).toUpperCase() + title.slice(1)}</h1><p>Entregas, inicios, revisiones, descansos y bloqueos</p></div>
+  <div><h1>{title.charAt(0).toUpperCase() + title.slice(1)}</h1><p>Trabajo planificado por integrante, entregas, revisiones, descansos y bloqueos</p></div>
   <div class="row">
+    {#if members.length}<select class="select sm" style="width: auto" bind:value={member}><option value="all">Todo el equipo</option>{#each members as m}<option value={m}>{m}</option>{/each}</select>{/if}
     <div class="seg">{#each [["day", "Día"], ["week", "Semana"], ["month", "Mes"], ["gantt", "Gantt"]] as [k, l]}<button class:on={view === k} onclick={() => (view = k as any)}>{l}</button>{/each}</div>
     <button class="icon-btn" onclick={() => shift(-1)} aria-label="Anterior"><Icon name="left" /></button>
     <button class="btn sm" onclick={() => (cursor = new Date())}>Hoy</button>
@@ -103,14 +116,17 @@
       <div class="mgrid" class:week={view === "week"}>
         {#each days as d (d.getTime())}
           {@const k = iso(d)}
-          <div class="cell" class:other={view === "month" && d.getMonth() !== cursor.getMonth()} class:today={k === todayKey}>
-            <button class="dn" onclick={() => { cursor = d; view = "day"; }}>{d.getDate()}</button>
-            {#each itemsOn(d) as i}
-              <button class="ev {i.type}" style="--c: {i.type === 'event' ? KIND_COLOR[i.kind] : (i.color ?? 'var(--blue)')}" onclick={() => click(i)} title={i.title}>
+          {@const list = itemsOn(d)}
+          {@const max = view === "week" ? 14 : 4}
+          <div class="cell" class:other={view === "month" && d.getMonth() !== cursor.getMonth()} class:today={k === todayKey} class:picked={picked && iso(picked) === k} role="button" tabindex="0" onclick={() => (picked = d)} onkeydown={(e) => e.key === "Enter" && (picked = d)}>
+            <button class="dn" title="Ver el día" onclick={(e) => { e.stopPropagation(); cursor = d; view = "day"; }}>{d.getDate()}</button>
+            {#each list.slice(0, max) as i}
+              <button class="ev {i.type}" style="--c: {i.type === 'event' ? KIND_COLOR[i.kind] : (i.color ?? 'var(--blue)')}" onclick={(e) => { e.stopPropagation(); click(i); }} title="{label(i)} — {sub(i)}">
                 {#if i.type === "due"}<Icon name="bolt" size={11} />{:else if i.type === "start"}<Icon name="play" size={10} />{/if}
-                <span class="ellipsis">{i.type === "event" && !i.all_day ? `${time(i.start)} ` : ""}{i.title}</span>
+                <span class="ellipsis">{i.type === "event" && !i.all_day ? `${time(i.start)} ` : ""}{label(i)}</span>
               </button>
             {/each}
+            {#if list.length > max}<span class="more tiny muted">+{list.length - max} más</span>{/if}
           </div>
         {/each}
       </div>
@@ -119,7 +135,7 @@
         {#each itemsOn(cursor) as i}
           <button class="dayitem" onclick={() => click(i)}>
             <i style="background: {i.type === 'event' ? KIND_COLOR[i.kind] : (i.color ?? 'var(--blue)')}"></i>
-            <span class="col grow" style="gap: 0"><b>{i.title}</b><span class="small muted">{i.type === "due" ? "Entrega" : i.type === "start" ? "Inicio" : `${opts("calendar_events", "kind").find((o) => o[0] === i.kind)?.[1]}${i.all_day ? " · todo el día" : ` · ${time(i.start)}–${time(i.end)}`}${i.recurring ? " · semanal" : ""}`}</span></span>
+            <span class="col grow" style="gap: 0"><b>{label(i)}</b><span class="small muted">{sub(i)}</span></span>
           </button>
         {:else}<div class="empty">Nada programado este día.</div>{/each}
       </div>
@@ -146,6 +162,17 @@
   </div>
 
   <aside class="col">
+    {#if picked}
+      <div class="card col" style="gap: 6px">
+        <div class="row between"><h3 style="margin: 0">{new Intl.DateTimeFormat("es-MX", { weekday: "long", day: "numeric", month: "long" }).format(picked)}</h3><button class="icon-btn" title="Cerrar" onclick={() => (picked = null)}><Icon name="x" size={14} /></button></div>
+        {#each itemsOn(picked) as i}
+          <button class="dayitem compact" onclick={() => click(i)}>
+            <i style="background: {i.type === 'event' ? KIND_COLOR[i.kind] : (i.color ?? 'var(--blue)')}"></i>
+            <span class="col grow" style="gap: 0; min-width: 0"><span class="small ellipsis"><b>{label(i)}</b></span><span class="tiny muted ellipsis">{sub(i)}</span></span>
+          </button>
+        {:else}<p class="small muted">Nada programado.</p>{/each}
+      </div>
+    {/if}
     <div class="card">
       <h3>¿Puedo aceptar otra comisión?</h3>
       <div class="col">
@@ -160,13 +187,18 @@
       {/if}
     </div>
     {#if overview}
+      {@const p = overview.plan}
       <div class="card small col" style="gap: 6px">
-        <h3 style="margin: 0">Capacidad</h3>
-        <span>{hours(overview.plan.total_remaining)} pendientes · {hours(overview.plan.weekly_capacity)} por semana</span>
-        <span>Próxima fecha disponible: <b>{overview.plan.next_free ? date(overview.plan.next_free) : "—"}</b></span>
-        {#each overview.conflicts as c}<span class="row" style="align-items: flex-start"><Icon name="alert" size={14} class="warn" /><span>{c.message}</span></span>{/each}
-        {#each overview.plan.jobs.filter((j: any) => j.late) as j}<span class="row"><Icon name="alert" size={14} class="warn" /><span>«{j.title}» no llega a tiempo (proyección {j.projected_finish ? date(j.projected_finish, true) : "—"}).</span></span>{/each}
-        <span class="tiny muted">Configura tu horario, descansos y tope semanal en Configuración › Horario.</span>
+        <h3 style="margin: 0">Carga del equipo</h3>
+        <span>{hours(p.commissions.reduce((n: number, c: any) => n + c.remaining_hours, 0))} de trabajo pendiente (con margen)</span>
+        {#each p.members as m}
+          {@const w = m.weeks?.[0]}
+          <span class="row between"><span>{m.name}</span><span class="muted">{w ? `${hours(w[0])} de ${hours(w[1])} esta semana` : "—"}</span></span>
+          {#if w}<span class="load"><i style="width: {Math.min(100, (w[0] / Math.max(w[1], 0.1)) * 100)}%" class:full={w[0] >= w[1] - 0.05}></i></span>{/if}
+        {/each}
+        {#each p.commissions.filter((c: any) => c.late) as c}<span class="row" style="align-items: flex-start"><Icon name="alert" size={14} class="warn" /><span>«{c.title}» no llega a su entrega (proyección {c.projected_finish ? date(c.projected_finish, true) : "sin capacidad"}).</span></span>{/each}
+        {#each overview.proposals ?? [] as pr}<span class="tiny muted">💡 «{pr.title}»: {(pr.options ?? []).join(" · ")}</span>{/each}
+        <span class="tiny muted">El plan respeta los horarios, la disponibilidad temporal y los bloqueos de cada integrante. Nada mueve las entregas acordadas.</span>
       </div>
     {/if}
   </aside>
@@ -182,6 +214,9 @@
 </Modal>
 
 <style>
+  .load { display: block; height: 4px; border-radius: 99px; background: var(--line); overflow: hidden; }
+  .load i { display: block; height: 100%; background: var(--blue); }
+  .load i.full { background: var(--orange); }
   .layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; min-height: 0; }
   .cal { padding: 0; overflow: auto; display: flex; flex-direction: column; }
   .wd { display: grid; grid-template-columns: repeat(7, 1fr); font-size: 11.5px; color: var(--muted); padding: 6px 0; }
@@ -196,6 +231,12 @@
   .dn:hover { background: var(--hover); }
   .ev { display: flex; align-items: center; gap: 4px; width: 100%; height: 20px; padding: 0 6px; border: 0; border-radius: 4px; cursor: pointer; font-size: 11.5px; text-align: left; color: var(--text); background: color-mix(in srgb, var(--c) 16%, transparent); border-left: 2px solid var(--c); }
   .ev.due { font-weight: 700; }
+  .ev.work { background: color-mix(in srgb, var(--c) 10%, transparent); font-size: 11px; }
+  .ev.projected { border-left-style: dashed; opacity: 0.75; --c: var(--muted); }
+  .cell.picked { box-shadow: inset 0 0 0 1px var(--blue); }
+  .cell { cursor: pointer; }
+  .more { padding-left: 6px; }
+  .dayitem.compact { padding: 6px 8px; }
   .ev:hover { background: color-mix(in srgb, var(--c) 26%, transparent); }
   .dayv { padding: 12px; display: flex; flex-direction: column; gap: 6px; }
   .dayitem { display: flex; gap: 10px; align-items: center; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); text-align: left; color: inherit; cursor: pointer; }

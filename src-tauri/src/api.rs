@@ -43,7 +43,7 @@ const READS: &[&str] = &[
     "schema_get", "entity_list", "entity_get", "search", "client_duplicates", "dashboard", "finance_stats", "commission_finance", "paypal_calc",
     "fx_status", "fx_convert", "planner_overview", "calendar", "ics_text", "timer_running", "time_overlaps", "time_report", "quote_view", "settings_get",
     "backup_list", "export_csv_text", "export_json_text", "ai_status", "releases_history", "agent_status", "agent_run", "read_text_file",
-    "production_overview", "project_estimate", "discord_status", "discord_check", "discord_layout", "discord_tickets", "planner_accept", "ai_quota",
+    "production_overview", "project_estimate", "discord_status", "discord_check", "discord_layout", "discord_tickets", "planner_accept", "ai_quota", "workspace", "attention",
 ];
 
 pub async fn call(st: &Arc<AppState>, cmd: &str, args: &Value) -> R<Value> {
@@ -76,6 +76,7 @@ async fn dispatch(st: &Arc<AppState>, cmd: &str, args: &Value) -> R<Value> {
         "entity_purge" => j!(c::entity_purge(s, p!("entity"), p!("id"))),
         "search" => j!(c::search(s, p!("q"))),
         "commission_duplicate" => j!(c::commission_duplicate(s, p!("id"))),
+        "commission_confirm_tasks" => j!(c::commission_confirm_tasks(s, p!("id"))),
         "commission_apply_template" => j!(c::commission_apply_template(s, p!("id"))),
         "client_duplicates" => j!(c::client_duplicates(s, p!("id"), p!("name"), p!("discord"), p!("email"), p!("vgen"))),
         "dashboard" => j!(c::dashboard(s, p!("period"))),
@@ -147,6 +148,8 @@ async fn dispatch(st: &Arc<AppState>, cmd: &str, args: &Value) -> R<Value> {
         "discord_sync" => j!(bot::sync_now(s, p!("ticket_id"))),
         "discord_ticket_action" => j!(crate::pipeline::action(st, p!("ticket_id"), &arg::<String>(args, "action")?)),
         "ai_quota" => j!(c::ai_quota(s)),
+        "workspace" => j!(crate::brief::workspace(&*s.conn()?, crate::schema::today())),
+        "attention" => j!(crate::brief::attention(&*s.conn()?)),
         _ => err(format!("Comando desconocido: {cmd}")),
     }
 }

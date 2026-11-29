@@ -13,6 +13,28 @@
   let items: Row[] = $state([]);
   let filter = $state<string>("all");
   let busy = $state(false);
+  let groups: any[] = $state([]);
+  let compose = $state(false);
+  let showHistory = $state(false);
+  $effect(() => {
+    app.version;
+    api.call<any[]>("attention").then((g) => (groups = g)).catch(() => {});
+  });
+  const KIND: Record<string, [string, string, string]> = {
+    approval: ["Requiere aprobación", "amber", "check"], payment: ["Pago por verificar", "amber", "wallet"], ticket: ["Ticket de Discord", "red", "send"],
+    price: ["Precio por confirmar", "", "wallet"], date: ["Fecha por confirmar", "", "calendar"], materials: ["Materiales faltantes", "", "file"],
+    change: ["Cambio importante", "blue", "edit"], new: ["Solicitud nueva", "blue", "plus"], info: ["Información pendiente", "", "alert"],
+    review: ["Revisar", "amber", "alert"], error: ["Error recuperable", "red", "alert"],
+  };
+  async function approve(id: number, ok: boolean) {
+    await run(api.call(ok ? "agent_approve" : "agent_reject", { ids: [id] }), ok ? "Aprobado y aplicado" : "Descartado");
+    bump();
+  }
+  async function verifyPay(id: number) {
+    await run(api.save("payments", { id, confirmed: true }), "Pago marcado como verificado");
+    bump();
+  }
+  const total = $derived(groups.reduce((n, g) => n + g.items.length, 0));
 
   $effect(() => {
     app.version;
@@ -66,12 +88,45 @@
 </script>
 
 <div class="page-head">
-  <div><h1>Inbox</h1><p>Pega aquí cualquier cosa de un cliente: el agente identifica al cliente, crea o actualiza la comisión, genera tareas y agenda el trabajo.</p></div>
-  <div class="seg">
-    {#each [["all", "Todo"], ["attention", "Atención"], ["processed", "Organizado"]] as [k, l]}<button class:on={filter === k} onclick={() => (filter = k)}>{l}</button>{/each}
-  </div>
+  <div><h1>Atención</h1><p>Solo lo que necesita vuestra intervención, agrupado por comisión. {total ? `${total} pendiente(s).` : "Todo al día."}</p></div>
+  <button class="btn sm" onclick={() => (compose = !compose)}><Icon name="plus" size={13} />Añadir a la bandeja</button>
 </div>
 
+<div class="att">
+  {#each groups as g}
+    <section class="card grp">
+      <div class="row between">
+        {#if g.commission}
+          <button class="lnk" onclick={() => openCommission(g.commission.id)}><b>{g.commission.title}</b> <span class="tiny muted">{g.commission.code}{g.commission.client ? ` · ${g.commission.client}` : ""}</span></button>
+        {:else}<b>General</b>{/if}
+        <span class="tiny muted">{g.items.length}</span>
+      </div>
+      {#each g.items as it}
+        <div class="it">
+          <span class="chip {KIND[it.kind]?.[1] ?? ''}"><Icon name={KIND[it.kind]?.[2] ?? "dot"} size={11} />{KIND[it.kind]?.[0] ?? it.kind}</span>
+          <span class="small grow">{it.text}{#if it.reason}<span class="tiny muted"> · {it.reason}</span>{/if}{#if it.detail}<span class="tiny muted"> · {it.detail}</span>{/if}</span>
+          {#if it.kind === "approval"}
+            <button class="btn sm primary" onclick={() => approve(it.id, true)}>Aprobar</button>
+            <button class="btn sm ghost" onclick={() => approve(it.id, false)}>Descartar</button>
+          {:else if it.kind === "payment"}
+            <button class="btn sm" title="Solo si ya comprobaste el ingreso en tu cuenta" onclick={() => verifyPay(it.id)}>Lo recibí</button>
+          {:else if it.kind === "ticket"}
+            <button class="btn sm" onclick={async () => { await run(api.call("discord_ticket_action", { ticketId: it.id, action: "resume" }), "Reanudando"); bump(); }}>Reanudar</button>
+            {#if it.url}<button class="icon-btn" title="Abrir en Discord" onclick={() => run(api.call("open_url", { url: it.url }))}><Icon name="external" size={13} /></button>{/if}
+          {:else if it.kind === "error" || it.kind === "review"}
+            <button class="icon-btn" title="Volver a procesar" onclick={async () => { await run(api.call("inbox_retry", { id: it.id })); bump(); }}><Icon name="refresh" size={13} /></button>
+          {:else if g.commission}
+            <button class="icon-btn" title="Abrir comisión" onclick={() => openCommission(g.commission.id)}><Icon name="briefcase" size={13} /></button>
+          {/if}
+        </div>
+      {/each}
+    </section>
+  {:else}
+    <div class="empty"><Icon name="check" size={28} /><span>Nada requiere vuestra atención ahora.</span></div>
+  {/each}
+</div>
+
+{#if compose}
 <div class="card compose" role="region" aria-label="Nuevo elemento" ondragover={(e) => e.preventDefault()} ondrop={drop}>
   <textarea class="input" rows="6" bind:value={text} onpaste={paste} placeholder="Conversación de Discord, solicitud de VGen, correo, brief, mensaje suelto o nota rápida… También puedes pegar o soltar una captura o un archivo de texto."></textarea>
   {#if image}<div class="row"><img src={image} alt="Captura" class="thumb" /><button class="btn sm ghost" onclick={() => (image = null)}>Quitar captura</button></div>{/if}
@@ -86,10 +141,17 @@
   </div>
 </div>
 
+{/if}
+
 {#if agent.status && !agent.status.has_key}
   <div class="alert blue small" style="margin-top: 10px"><Icon name="shield" />Sin API key de IA (o sin aceptar la política de datos) los elementos quedan en cola. <button class="btn sm" onclick={() => go("settings", { tab: "ai" })}>Configurar</button></div>
 {/if}
 
+<button class="btn ghost sm" style="margin-top: 12px; align-self: flex-start" onclick={() => (showHistory = !showHistory)}><Icon name={showHistory ? "down" : "right"} size={13} />Historial de la bandeja</button>
+{#if showHistory}
+<div class="seg" style="margin-top: 6px">
+  {#each [["all", "Todo"], ["attention", "Pendiente"], ["processed", "Organizado"]] as [k, l]}<button class:on={filter === k} onclick={() => (filter = k)}>{l}</button>{/each}
+</div>
 <div class="list">
   {#each items as it (it.id)}
     <article class="card item">
@@ -110,12 +172,19 @@
       {#if it.summary}<div class="md sum">{@html md(it.summary)}</div>{/if}
     </article>
   {:else}
-    <div class="empty"><Icon name="inbox" size={28} /><span>La bandeja está vacía. Pega la próxima solicitud de un cliente y deja que el agente la organice.</span></div>
+    <div class="empty"><Icon name="inbox" size={28} /><span>La bandeja está vacía.</span></div>
   {/each}
 </div>
+{/if}
 
 <style>
-  .compose { display: flex; flex-direction: column; gap: 10px; }
+  .compose { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+  .att { display: grid; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 10px; }
+  .grp { display: flex; flex-direction: column; gap: 6px; animation: rise 0.25s ease-out both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+  .it { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-top: 1px solid var(--line); }
+  .lnk { all: unset; cursor: pointer; }
+  .lnk:hover b { color: var(--blue-2); }
   .compose textarea { min-height: 120px; font-size: 13.5px; }
   .thumb { max-height: 90px; border-radius: 6px; border: 1px solid var(--line); }
   .list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }

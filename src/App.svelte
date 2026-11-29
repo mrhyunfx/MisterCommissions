@@ -29,7 +29,7 @@
   import { agent, startAgentEvents } from "./lib/agent.svelte";
 
   const NAV: { id: PageId; label: string; icon: string }[] = [
-    { id: "inbox", label: "Inbox", icon: "inbox" },
+    { id: "inbox", label: "Atención", icon: "inbox" },
     { id: "discord", label: "Discord", icon: "send" },
     { id: "dashboard", label: "Dashboard", icon: "dashboard" },
     { id: "commissions", label: "Comisiones", icon: "briefcase" },

@@ -94,6 +94,17 @@ pub fn commission_duplicate(st: St, id: i64) -> R<i64> {
     domain::duplicate_commission(&c, id)
 }
 
+/// El equipo confirma que las tareas pendientes de una comisión finalizada sí se hicieron (queda en el historial).
+pub fn commission_confirm_tasks(st: St, id: i64) -> R<i64> {
+    let c = st.conn()?;
+    let tx = c.unchecked_transaction()?;
+    let n = tx.execute("UPDATE tasks SET done = 1, updated_at = ? WHERE commission_id = ? AND done = 0", rusqlite::params![schema::now(), id])?;
+    schema::log(&tx, "commissions", id, "tareas confirmadas por el equipo", json!({"tasks_completed": n}))?;
+    domain::recompute_progress(&tx, id)?;
+    tx.commit()?;
+    Ok(n as i64)
+}
+
 pub fn commission_apply_template(st: St, id: i64) -> R<()> {
     let c = st.conn()?;
     let (cat, n): (Option<i64>, i64) =
