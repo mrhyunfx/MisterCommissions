@@ -2,20 +2,18 @@
 //! resúmenes diario/semanal y conector de Discord. La IA solo se invoca cuando hay información nueva o una petición.
 use crate::agent::{self, RunInput};
 use crate::ai;
-use crate::commands::{ai_settings, key, model_info, AppState, St};
+use crate::commands::{ai_settings, AppState, St};
 use crate::error::*;
-use crate::{brief, production, schema, secrets, settings, stats};
+use crate::{brief, production, schema, settings, stats};
 use rusqlite::params;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 async fn ready_client(st: &AppState) -> R<ai::Client> {
-    let client = ai::Client::new(ai::BASE_URL, &key()?)?;
-    let model = ai_settings(&*st.conn()?).0;
-    let info = model_info(st, &client, &model, false).await?;
-    if !info.tools {
-        return err(format!("El modelo «{model}» no admite herramientas (tool calling) con el proveedor disponible; el agente está desactivado. Elige otro modelo en Configuración › IA."));
+    let client = crate::commands::ai_ready(st, false).await?;
+    if !client.info.as_ref().is_some_and(|i| i.tools) {
+        return err(format!("El modelo «{}» no admite herramientas (tool calling); el agente está desactivado. Elige otro modelo en Configuración › IA.", client.model));
     }
     Ok(client)
 }
@@ -34,7 +32,7 @@ pub fn agent_status(st: St) -> R<Value> {
     let c = st.conn()?;
     let pending: i64 = c.query_row("SELECT COUNT(*) FROM ai_actions WHERE status = 'proposed'", [], |r| r.get(0))?;
     let inbox: i64 = c.query_row("SELECT COUNT(*) FROM inbox WHERE deleted_at IS NULL AND status IN ('pending','needs_input','error')", [], |r| r.get(0))?;
-    let has_key = secrets::get().map(|k| k.is_some()).unwrap_or(false);
+    let has_key = crate::commands::has_ai_key(&c);
     let info = st.model.lock().ok().and_then(|g| g.as_ref().map(|m| m.0.clone()));
     Ok(json!({"busy": st.agent_busy.load(Ordering::SeqCst), "mode": agent::mode(&c), "has_key": has_key, "pending_approvals": pending, "inbox_open": inbox, "model_info": info}))
 }
@@ -127,7 +125,7 @@ pub fn inbox_add(st: &Arc<AppState>, content: String, source: Option<String>, se
 }
 
 pub fn inbox_retry(st: &Arc<AppState>, id: i64) -> R<()> {
-    st.conn()?.execute("UPDATE inbox SET status = 'pending', updated_at = ? WHERE id = ?", params![schema::now(), id])?;
+    st.conn()?.execute("UPDATE inbox SET status = 'pending', retry_at = NULL, updated_at = ? WHERE id = ?", params![schema::now(), id])?;
     spawn_inbox(st.clone());
     Ok(())
 }
@@ -145,7 +143,7 @@ pub fn spawn_inbox(st: Arc<AppState>) {
         loop {
             let next: Option<(i64, String, Option<String>, String, Option<String>)> = match st.conn() {
                 Ok(c) => c
-                    .query_row("SELECT id, content, image, source, context FROM inbox WHERE status = 'pending' AND deleted_at IS NULL ORDER BY id LIMIT 1", [], |r| {
+                    .query_row("SELECT id, content, image, source, context FROM inbox WHERE status = 'pending' AND deleted_at IS NULL AND (retry_at IS NULL OR retry_at <= ?) ORDER BY id LIMIT 1", [schema::now()], |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
                     })
                     .ok(),
@@ -154,14 +152,20 @@ pub fn spawn_inbox(st: Arc<AppState>) {
             let Some((id, content, image, source, context)) = next else { break };
             let client = match ready_client(&st).await {
                 Ok(c) => c,
-                Err(_) => break, // sin IA: los elementos quedan pendientes para procesarlos más tarde
+                Err(e) => {
+                    // Sin IA, sin consentimiento o sin cuota: los elementos quedan pendientes y se reintentan después.
+                    if let (Some(at), Ok(c)) = (ai::quota_retry_at(&e.0), st.conn()) {
+                        let _ = c.execute("UPDATE inbox SET retry_at = ? WHERE status = 'pending' AND deleted_at IS NULL", params![at]);
+                    }
+                    break;
+                }
             };
             // Espera si hay una instrucción del usuario en curso.
             while st.agent_busy.load(Ordering::SeqCst) {
                 tokio::time::sleep(std::time::Duration::from_millis(700)).await;
             }
             if let Ok(c) = st.conn() {
-                let _ = c.execute("UPDATE inbox SET status = 'processing', updated_at = ? WHERE id = ?", params![schema::now(), id]);
+                let _ = c.execute("UPDATE inbox SET status = 'processing', retry_at = NULL, updated_at = ? WHERE id = ?", params![schema::now(), id]);
             }
             st.notify("inbox", id);
             let r = agent::run(&st, &client, RunInput { text: content, image, source, inbox_id: Some(id), context }).await;
@@ -171,6 +175,23 @@ pub fn spawn_inbox(st: Arc<AppState>) {
             st.notify("inbox", id);
         }
         st.inbox_busy.store(false, Ordering::SeqCst);
+    });
+}
+
+/// Revisa la cola cada minuto: retoma lo que esperaba cuota o configuración en cuanto se pueda.
+pub fn spawn_inbox_ticker(st: Arc<AppState>) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            let due = st
+                .conn()
+                .ok()
+                .and_then(|c| c.query_row("SELECT COUNT(*) FROM inbox WHERE status = 'pending' AND deleted_at IS NULL AND (retry_at IS NULL OR retry_at <= ?)", [schema::now()], |r| r.get::<_, i64>(0)).ok())
+                .unwrap_or(0);
+            if due > 0 && !st.inbox_busy.load(Ordering::SeqCst) {
+                spawn_inbox(st.clone());
+            }
+        }
     });
 }
 
@@ -231,7 +252,7 @@ pub async fn brief_get(st: St<'_>, kind: String, force: Option<bool>) -> R<Value
     }
     let h = ai::hash(&[&kind, &data.to_string()]);
     let prev = &cache[kind.as_str()];
-    if prev["hash"] == h.as_str() || (!force && (!enabled || secrets::get().ok().flatten().is_none())) {
+    if prev["hash"] == h.as_str() || (!force && (!enabled || !crate::commands::has_ai_key(&*st.conn()?))) {
         return Ok(json!({"data": data, "text": if prev["hash"] == h.as_str() { prev["text"].clone() } else { Value::Null }, "cached": true, "at": prev["at"]}));
     }
     // Datos distintos pero resumen reciente del mismo día: se muestra el anterior sin gastar tokens (salvo que se pida).
@@ -240,9 +261,9 @@ pub async fn brief_get(st: St<'_>, kind: String, force: Option<bool>) -> R<Value
     if recent && !force {
         return Ok(json!({"data": data, "text": Value::Null, "cached": true}));
     }
-    let client = ai::Client::new(ai::BASE_URL, &key()?)?;
-    let (model, limit) = ai_settings(&*st.conn()?);
-    let info = model_info(&st, &client, &model, false).await?;
+    let client = crate::commands::ai_ready(st, false).await?;
+    let (model, info) = (client.model.clone(), client.info.clone().ok_or("Sin información del modelo.")?);
+    let limit = ai_settings(&*st.conn()?).1;
     let user = format!("<data>{data}</data>");
     let system = if kind == "weekly" { WEEK_SYSTEM } else { BRIEF_SYSTEM };
     let est = ai::estimate_cost(user.len() + system.len(), 500, &info);

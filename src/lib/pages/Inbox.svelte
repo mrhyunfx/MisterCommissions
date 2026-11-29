@@ -87,7 +87,7 @@
 </div>
 
 {#if agent.status && !agent.status.has_key}
-  <div class="alert blue small" style="margin-top: 10px"><Icon name="shield" />Sin API key de OpenRouter los elementos quedan en cola. <button class="btn sm" onclick={() => go("settings", { tab: "ai" })}>Configurar</button></div>
+  <div class="alert blue small" style="margin-top: 10px"><Icon name="shield" />Sin API key de IA (o sin aceptar la política de datos) los elementos quedan en cola. <button class="btn sm" onclick={() => go("settings", { tab: "ai" })}>Configurar</button></div>
 {/if}
 
 <div class="list">

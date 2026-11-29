@@ -519,3 +519,30 @@ async fn discord_rest_sync_respects_rate_limit_and_roles() {
     let content: String = c.query_row("SELECT content FROM inbox WHERE id = ?", [iid], |r| r.get(0)).unwrap();
     assert!(content.contains("capa1.png") && content.contains("hyun (equipo)") && content.contains("luna (cliente)"), "{content}");
 }
+
+#[tokio::test]
+async fn gemini_daily_quota_keeps_inbox_item_queued() {
+    use mister_commissions_lib::{agent, agent_cmds, state::AppState};
+    let st = AppState::new(Some(setup()), std::env::temp_dir(), None);
+    let iid = {
+        let c = st.conn().unwrap();
+        let mut m = serde_json::Map::new();
+        m.insert("content".into(), json!("Hola, soy Kai (kai@mail.com, +52 55 1234 5678): quiero un lyric video"));
+        m.insert("source".into(), json!("discord"));
+        agent_cmds::inbox_insert(&c, &m).unwrap().0
+    };
+    let quota = json!([{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "You exceeded your current quota.",
+        "details": [{"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}]);
+    let (base, hits) = mock(vec![(429, quota.to_string())]).await;
+    let mut client = ai::Client::gemini(&base, "clave-de-prueba").unwrap();
+    client.model = "gemini-3.1-flash-lite".into();
+    let r = agent::run(&st, &client, agent::RunInput { text: "Hola, soy Kai (kai@mail.com, +52 55 1234 5678): quiero un lyric video".into(), image: None, source: "discord".into(), inbox_id: Some(iid), context: None }).await.unwrap();
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1, "la cuota diaria no se reintenta en bucle");
+    assert_eq!(r["run"]["status"], "error");
+    let c = st.conn().unwrap();
+    let (status, retry, input): (String, Option<String>, String) =
+        c.query_row("SELECT i.status, i.retry_at, r.input FROM inbox i JOIN ai_runs r ON r.id = i.run_id WHERE i.id = ?", [iid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(status, "pending", "queda en la cola persistente");
+    assert!(retry.is_some());
+    assert!(input.contains("kai@mail.com"), "el registro local conserva el original");
+}

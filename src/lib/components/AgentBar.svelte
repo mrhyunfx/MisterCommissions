@@ -20,7 +20,7 @@
     const t = text.trim();
     if (!t) return;
     if (!agent.status?.has_key) {
-      toast("Configura tu API key de OpenRouter en Configuración › Inteligencia artificial", "error");
+      toast("Configura tu API key gratuita de Google Gemini en Configuración › Inteligencia artificial", "error");
       return go("settings", { tab: "ai" });
     }
     await ask(t, image);

@@ -306,12 +306,24 @@ pub struct ChatOut {
     pub cost: Option<Decimal>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub enum Provider {
+    OpenRouter,
+    Gemini,
+}
+
 pub struct Client {
     pub base: String,
     pub key: String,
     pub http: reqwest::Client,
     pub attempts: u32,
     pub backoff_ms: u64,
+    pub provider: Provider,
+    /// Modelo resuelto y verificado por la app (vacío = el de Configuración).
+    pub model: String,
+    pub info: Option<ModelInfo>,
+    /// Máximo de solicitudes por minuto (0 = sin límite local).
+    pub rpm: u32,
 }
 
 pub fn dec_json(v: &Value) -> Option<Decimal> {
@@ -357,7 +369,24 @@ impl Client {
             .connect_timeout(Duration::from_secs(10))
             .user_agent("MisterCommissions")
             .build()?;
-        Ok(Client { base: base.trim_end_matches('/').to_string(), key: key.to_string(), http, attempts: 3, backoff_ms: 1200 })
+        Ok(Client {
+            base: base.trim_end_matches('/').to_string(),
+            key: key.to_string(),
+            http,
+            attempts: 3,
+            backoff_ms: 1200,
+            provider: Provider::OpenRouter,
+            model: String::new(),
+            info: None,
+            rpm: 0,
+        })
+    }
+
+    /// API oficial de Google Gemini (endpoint compatible con OpenAI), sin intermediarios.
+    pub fn gemini(base: &str, key: &str) -> R<Self> {
+        let mut c = Client::new(base, key)?;
+        c.provider = Provider::Gemini;
+        Ok(c)
     }
 
     pub async fn chat(&self, body: &Value) -> R<ChatOut> {
@@ -366,11 +395,23 @@ impl Client {
 
     /// POST /chat/completions con reintentos limitados para errores transitorios (red, 429, 5xx). Devuelve el JSON completo.
     pub async fn post(&self, body: &Value) -> R<Value> {
+        let gem = self.provider == Provider::Gemini;
+        let adapted;
+        let body = if gem {
+            adapted = gemini_body(body);
+            &adapted
+        } else {
+            body
+        };
+        let name = if gem { "Gemini" } else { "OpenRouter" };
         let mut last = String::new();
+        let mut wait_ms: Option<u64> = None;
         for attempt in 0..self.attempts {
             if attempt > 0 {
-                tokio::time::sleep(Duration::from_millis(self.backoff_ms * 3u64.pow(attempt - 1))).await;
+                let ms = wait_ms.take().unwrap_or(self.backoff_ms * 3u64.pow(attempt - 1));
+                tokio::time::sleep(Duration::from_millis(ms)).await;
             }
+            rate_limit(self.rpm).await;
             let res = self
                 .http
                 .post(format!("{}/chat/completions", self.base))
@@ -389,15 +430,36 @@ impl Client {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let apierr = api_error(&v);
+            // Gemini a veces envuelve el error en una lista.
+            let apierr = api_error(&v).or_else(|| v.get(0).and_then(api_error));
             if status.is_success() && apierr.is_none() {
-                return if v.is_object() { Ok(v) } else { err("OpenRouter devolvió una respuesta que no es JSON.") };
+                return if v.is_object() { Ok(v) } else { err(format!("{name} devolvió una respuesta que no es JSON.")) };
             }
             let code = apierr.as_ref().map(|e| e.0).filter(|c| *c > 0).unwrap_or(status.as_u16() as i64);
             let msg = apierr.map(|e| e.1).unwrap_or_else(|| format!("HTTP {status}"));
+            if gem && code == 429 {
+                // Cuota gratuita: la diaria no se reintenta (la cola espera); la por minuto espera lo que indique Google.
+                if is_daily_quota(&text) {
+                    return err(format!("{QUOTA_DAY} {msg}"));
+                }
+                if attempt + 1 >= self.attempts {
+                    return err(format!("{QUOTA_MIN} {msg}"));
+                }
+                wait_ms = Some(retry_delay_secs(&text).unwrap_or(30).min(90) * 1000 + 500);
+                last = format!("{code}: {msg}");
+                continue;
+            }
             if code == 429 || code >= 500 {
                 last = format!("{code}: {msg}");
                 continue;
+            }
+            if gem {
+                return err(match code {
+                    400 if msg.contains("API key") => "Gemini rechazó la API key. Revísala en Configuración › IA.".to_string(),
+                    401 | 403 => format!("Gemini rechazó la API key o el proyecto no tiene acceso ({code}): {msg}"),
+                    404 => format!("El modelo de Gemini no está disponible (404): {msg}"),
+                    _ => format!("Gemini rechazó la solicitud ({code}): {msg}"),
+                });
             }
             return err(match code {
                 401 => "OpenRouter rechazó la API key (401). Revísala en Configuración › IA.".to_string(),
@@ -406,10 +468,26 @@ impl Client {
                 _ => format!("OpenRouter rechazó la solicitud ({code}): {msg}"),
             });
         }
-        err(format!("No se pudo completar la solicitud a OpenRouter tras {} intentos: {last}", self.attempts))
+        err(format!("No se pudo completar la solicitud a {name} tras {} intentos: {last}", self.attempts))
     }
 
     pub async fn model_info(&self, model: &str) -> R<ModelInfo> {
+        if self.provider == Provider::Gemini {
+            let root = self.base.trim_end_matches("/openai");
+            let resp = self
+                .http
+                .get(format!("{root}/models?pageSize=1000"))
+                .header("x-goog-api-key", &self.key)
+                .send()
+                .await
+                .map_err(|e| AppError(format!("Sin conexión con Gemini ({e}).")))?;
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or(Value::Null);
+            if !status.is_success() {
+                return err(format!("Gemini respondió {status} al listar modelos: {}", v["error"]["message"].as_str().unwrap_or("")));
+            }
+            return pick_gemini(&v, model);
+        }
         let resp = self.http.get(format!("{}/models", self.base)).send().await.map_err(|e| AppError(format!("Sin conexión con OpenRouter ({e}).")))?;
         if !resp.status().is_success() {
             return err(format!("OpenRouter respondió {} al listar modelos.", resp.status()));
@@ -435,6 +513,171 @@ pub fn parse_model(v: &Value, model: &str) -> R<ModelInfo> {
         completion_price: dec_json(&m["pricing"]["completion"]).unwrap_or_default(),
         context_length: m["context_length"].as_i64(),
     })
+}
+
+// ---------- Gemini (API oficial, nivel gratuito) ----------
+
+pub const GEMINI_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
+pub const QUOTA_DAY: &str = "[cuota-diaria] Se agotó la cuota gratuita diaria de Gemini; lo pendiente queda en cola y se reintenta cuando se restablezca.";
+pub const QUOTA_MIN: &str = "[cuota-minuto] Gemini limitó las solicitudes por minuto; se reintentará en unos minutos.";
+
+/// Si el error es de cuota, cuándo reintentar (hora local). La cuota diaria de Gemini se reinicia a medianoche
+/// del Pacífico (~08:00 UTC); se reintenta poco después.
+pub fn quota_retry_at(e: &str) -> Option<String> {
+    let now = chrono::Utc::now();
+    let at = if e.starts_with("[cuota-diaria]") {
+        let mut t = now.date_naive().and_hms_opt(8, 5, 0)?.and_utc();
+        if t <= now {
+            t += chrono::Duration::days(1);
+        }
+        t
+    } else if e.starts_with("[cuota-minuto]") {
+        now + chrono::Duration::minutes(3)
+    } else {
+        return None;
+    };
+    Some(at.with_timezone(&chrono::Local).format("%Y-%m-%dT%H:%M:%S").to_string())
+}
+
+fn is_daily_quota(body: &str) -> bool {
+    let b = body.to_lowercase();
+    b.contains("perday") || b.contains("per_day") || b.contains("per day") || b.contains("daily")
+}
+
+fn retry_delay_secs(body: &str) -> Option<u64> {
+    let rest = &body[body.find("retryDelay")?..];
+    rest.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()
+}
+
+/// Límite local por minuto (todo el proceso) para no agotar la cuota gratuita con ráfagas.
+async fn rate_limit(rpm: u32) {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static CALLS: Mutex<VecDeque<Instant>> = Mutex::new(VecDeque::new());
+    if rpm == 0 {
+        return;
+    }
+    loop {
+        let wait = {
+            let mut q = CALLS.lock().unwrap_or_else(|p| p.into_inner());
+            let now = Instant::now();
+            while q.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
+                q.pop_front();
+            }
+            if (q.len() as u32) < rpm {
+                q.push_back(now);
+                None
+            } else {
+                q.front().map(|t| Duration::from_secs(60).saturating_sub(now.duration_since(*t)) + Duration::from_millis(200))
+            }
+        };
+        match wait {
+            None => return,
+            Some(d) => tokio::time::sleep(d).await,
+        }
+    }
+}
+
+/// Gemini acepta un subconjunto de JSON Schema: sin additionalProperties ni tipos en lista ("nullable" en su lugar).
+pub fn gemini_schema(v: &Value) -> Value {
+    match v {
+        Value::Object(m) => {
+            let mut out = serde_json::Map::new();
+            for (k, x) in m {
+                match (k.as_str(), x) {
+                    ("additionalProperties" | "$schema" | "strict", _) => {}
+                    ("type", Value::Array(types)) => {
+                        let t: Vec<&Value> = types.iter().filter(|t| *t != "null").collect();
+                        out.insert("type".into(), t.first().map(|t| (*t).clone()).unwrap_or(json!("string")));
+                        if t.len() < types.len() {
+                            out.insert("nullable".into(), json!(true));
+                        }
+                    }
+                    _ => {
+                        out.insert(k.clone(), gemini_schema(x));
+                    }
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(a) => Value::Array(a.iter().map(gemini_schema).collect()),
+        x => x.clone(),
+    }
+}
+
+/// Cuerpo de OpenRouter → Gemini: quita parámetros propios de OpenRouter y adapta los esquemas.
+pub fn gemini_body(body: &Value) -> Value {
+    let mut b = body.clone();
+    if let Some(m) = b.as_object_mut() {
+        for k in ["provider", "usage", "reasoning", "transforms", "models", "route"] {
+            m.remove(k);
+        }
+        if let Some(tools) = m.get_mut("tools").and_then(Value::as_array_mut) {
+            for t in tools {
+                let p = gemini_schema(&t["function"]["parameters"]);
+                t["function"]["parameters"] = p;
+            }
+        }
+        if let Some(s) = m.get("response_format").and_then(|r| r.get("json_schema")).and_then(|j| j.get("schema")).cloned() {
+            m["response_format"]["json_schema"]["schema"] = gemini_schema(&s);
+            if let Some(js) = m["response_format"]["json_schema"].as_object_mut() {
+                js.remove("strict");
+            }
+        }
+    }
+    b
+}
+
+/// Elige el modelo Flash-Lite vigente (estable, con generateContent) o verifica el indicado.
+pub fn pick_gemini(v: &Value, wanted: &str) -> R<ModelInfo> {
+    let models: Vec<&Value> = v["models"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
+    let usable = |m: &&Value| m["supportedGenerationMethods"].as_array().is_some_and(|a| a.iter().any(|x| x == "generateContent"));
+    let id = |m: &Value| m["name"].as_str().unwrap_or("").trim_start_matches("models/").to_string();
+    let chosen = if wanted.is_empty() || wanted == "auto" {
+        let mut c: Vec<&Value> = models
+            .iter()
+            .copied()
+            .filter(usable)
+            .filter(|m| {
+                let n = id(m);
+                n.starts_with("gemini-") && n.contains("flash-lite") && !["tts", "image", "live", "audio"].iter().any(|x| n.contains(x))
+            })
+            .collect();
+        // Estables primero; después la versión más alta (gemini-3.1 > gemini-2.5) y el nombre más corto (alias).
+        let rank = |n: &str| {
+            let v: Vec<u32> = n.trim_start_matches("gemini-").split(['-', '.']).take(2).filter_map(|x| x.parse().ok()).collect();
+            (!(n.contains("preview") || n.contains("exp")), v.first().copied().unwrap_or(0), v.get(1).copied().unwrap_or(0), usize::MAX - n.len())
+        };
+        c.sort_by_key(|m| std::cmp::Reverse(rank(&id(m))));
+        *c.first().ok_or("Tu API key de Gemini no tiene acceso a ningún modelo Flash-Lite.")?
+    } else {
+        models.iter().copied().filter(usable).find(|m| id(m) == wanted).ok_or_else(|| AppError(format!("El modelo «{wanted}» no está disponible para tu API key de Gemini.")))?
+    };
+    Ok(ModelInfo {
+        id: id(chosen),
+        structured_outputs: true,
+        response_format: true,
+        tools: true,
+        images: true,
+        // Nivel gratuito: sin costo mientras el proyecto de Google no tenga la facturación activada.
+        prompt_price: Decimal::ZERO,
+        completion_price: Decimal::ZERO,
+        context_length: chosen["inputTokenLimit"].as_i64(),
+    })
+}
+
+/// Modo «solo gratis»: bloquea cualquier modelo de pago antes de enviar nada.
+pub fn guard_free(provider: Provider, info: &ModelInfo) -> R<()> {
+    let ok = match provider {
+        Provider::Gemini => info.id.contains("flash-lite"),
+        Provider::OpenRouter => info.prompt_price.is_zero() && info.completion_price.is_zero() && (info.id.ends_with(":free") || info.id == "openrouter/free"),
+    };
+    if ok {
+        Ok(())
+    } else {
+        err(format!("Modo exclusivamente gratuito: «{}» no es un modelo gratuito y no se envía nada. Elige un modelo gratuito en Configuración › IA.", info.id))
+    }
 }
 
 pub fn extraction_body(model: &str, user: Value) -> Value {
@@ -592,6 +835,62 @@ pub fn ccy_from(b: &Option<BudgetCurrency>) -> Option<Ccy> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemini_picks_current_flash_lite_and_blocks_paid() {
+        let list = json!({"models": [
+            {"name": "models/gemini-2.5-flash-lite", "supportedGenerationMethods": ["generateContent"], "inputTokenLimit": 1048576},
+            {"name": "models/gemini-3.1-flash-lite-preview", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.1-flash-lite", "supportedGenerationMethods": ["generateContent", "countTokens"]},
+            {"name": "models/gemini-3.1-flash-lite-tts", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/gemini-3.1-pro", "supportedGenerationMethods": ["generateContent"]},
+            {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]}
+        ]});
+        let m = pick_gemini(&list, "auto").unwrap();
+        assert_eq!(m.id, "gemini-3.1-flash-lite");
+        assert!(m.tools && m.structured_outputs && m.prompt_price.is_zero());
+        assert_eq!(pick_gemini(&list, "gemini-2.5-flash-lite").unwrap().context_length, Some(1048576));
+        assert!(pick_gemini(&list, "gemini-9-ultra").is_err());
+        assert!(pick_gemini(&json!({"models": []}), "auto").is_err());
+        // Modo solo gratis.
+        assert!(guard_free(Provider::Gemini, &m).is_ok());
+        let pro = pick_gemini(&list, "gemini-3.1-pro").unwrap();
+        assert!(guard_free(Provider::Gemini, &pro).unwrap_err().0.contains("gratuito"));
+        let paid = ModelInfo { id: "z-ai/glm-5.3-flash".into(), prompt_price: Decimal::new(15, 8), ..m.clone() };
+        assert!(guard_free(Provider::OpenRouter, &paid).is_err());
+        let free = ModelInfo { id: "z-ai/glm-5.3-flash:free".into(), prompt_price: Decimal::ZERO, completion_price: Decimal::ZERO, ..m };
+        assert!(guard_free(Provider::OpenRouter, &free).is_ok());
+    }
+
+    #[test]
+    fn gemini_body_and_schema_are_adapted() {
+        let body = json!({"model": "x", "provider": {"require_parameters": true}, "usage": {"include": true}, "reasoning": {"effort": "low"},
+            "tools": [{"type": "function", "function": {"name": "t", "parameters": {"type": "object", "additionalProperties": false,
+                "properties": {"a": {"type": ["string", "null"]}, "b": {"type": "array", "items": {"type": ["integer", "null"]}}}, "required": []}}}],
+            "response_format": {"type": "json_schema", "json_schema": {"name": "S", "strict": true, "schema": {"type": "object", "additionalProperties": false, "properties": {}}}}});
+        let g = gemini_body(&body);
+        assert!(g.get("provider").is_none() && g.get("usage").is_none() && g.get("reasoning").is_none());
+        let p = &g["tools"][0]["function"]["parameters"];
+        assert!(p.get("additionalProperties").is_none());
+        assert_eq!((p["properties"]["a"]["type"].as_str(), p["properties"]["a"]["nullable"].as_bool()), (Some("string"), Some(true)));
+        assert_eq!(p["properties"]["b"]["items"]["type"], "integer");
+        assert!(g["response_format"]["json_schema"].get("strict").is_none());
+        assert!(g["response_format"]["json_schema"]["schema"].get("additionalProperties").is_none());
+        // Los esquemas reales de todas las herramientas quedan sin listas de tipos.
+        let all = gemini_body(&json!({"tools": crate::tools::openrouter_tools(), "response_format": {"json_schema": {"schema": extraction_schema()}}}));
+        let s = all.to_string();
+        assert!(!s.contains("additionalProperties") && !s.contains(r#""type":["#), "{}", &s[..200.min(s.len())]);
+    }
+
+    #[test]
+    fn quota_errors_schedule_retries() {
+        assert!(quota_retry_at(&format!("{QUOTA_DAY} x")).is_some_and(|t| t > crate::schema::now()));
+        assert!(quota_retry_at(&format!("{QUOTA_MIN} x")).is_some());
+        assert!(quota_retry_at("otro error").is_none());
+        assert!(is_daily_quota(r#"{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier"}"#));
+        assert!(!is_daily_quota(r#"{"quotaId":"GenerateRequestsPerMinutePerProjectPerModel-FreeTier"}"#));
+        assert_eq!(retry_delay_secs(r#"{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"37s"}"#), Some(37));
+    }
 
     fn sample() -> Value {
         json!({

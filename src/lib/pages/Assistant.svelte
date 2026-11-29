@@ -121,7 +121,7 @@
 </div>
 
 {#if status && !status.has_key}
-  <div class="alert blue" style="margin-bottom: 12px"><Icon name="shield" /><div class="grow small">Configura tu API key de OpenRouter para usar el asistente. Se guarda en el Administrador de credenciales del sistema, nunca en archivos. El resto de MisterCommissions funciona sin ella.</div><button class="btn sm" onclick={() => go("settings", { tab: "ai" })}>Configurar</button></div>
+  <div class="alert blue" style="margin-bottom: 12px"><Icon name="shield" /><div class="grow small">Configura tu API key gratuita de Google Gemini para usar el asistente. Se guarda en el Administrador de credenciales del sistema, nunca en archivos. El resto de MisterCommissions funciona sin ella.</div><button class="btn sm" onclick={() => go("settings", { tab: "ai" })}>Configurar</button></div>
 {/if}
 
 {#if tab === "agent"}
@@ -258,7 +258,7 @@
   {#if status}
     <div class="grid g3">
       <div class="card kpi"><span class="label">Gasto de este mes</span><span class="value">${status.month_spent}</span><span class="sub">de ${status.limit} USD · {status.month_requests} solicitudes</span><div class="progress orange" style="margin-top: 8px"><i style="width: {spentPct}%"></i></div></div>
-      <div class="card kpi"><span class="label">Modelo</span><span class="value" style="font-size: 16px">{status.model}</span><span class="sub">vía OpenRouter</span></div>
+      <div class="card kpi"><span class="label">Modelo</span><span class="value" style="font-size: 16px">{status.model}</span><span class="sub">vía {status.provider === "gemini" ? "Google Gemini (gratis)" : "OpenRouter"}</span></div>
       <div class="card kpi"><span class="label">Tokens (últimas 100)</span><span class="value">{requests.reduce((s, r) => s + r.prompt_tokens + r.completion_tokens, 0).toLocaleString("es-MX")}</span><span class="sub">{requests.filter((r) => r.cached).length} desde caché</span></div>
     </div>
   {/if}
@@ -274,7 +274,7 @@
       </div>
     {:else}<div class="empty small">Sin solicitudes.</div>{/each}
   </div>
-  <p class="tiny muted">* costo estimado cuando OpenRouter no lo informa. Ajusta el límite mensual en Configuración › IA.</p>
+  <p class="tiny muted">* con Gemini en el nivel gratuito el costo es 0; con OpenRouter es estimado cuando no lo informa. Ajusta el límite mensual en Configuración › IA.</p>
 {/if}
 
 <style>

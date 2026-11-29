@@ -602,8 +602,8 @@ pub fn view(c: &Connection, unanswered_hours: f64) -> R<Vec<Value>> {
     let mut st = c.prepare(
         "SELECT t.id, t.channel_id, t.guild_id, t.name, t.kind, t.status, t.client_id, cl.name, t.commission_id, cm.code, cm.title, cm.status,
                 t.opener_name, COALESCE(t.summary, i.summary), t.missing, t.problems, t.changes, t.waiting_on, t.last_client_at, t.last_team_at,
-                t.pending, t.due_at, i.status, i.run_id, t.updated_at,
-                (SELECT COUNT(*) FROM discord_messages m WHERE m.channel_id = t.channel_id AND m.deleted = 0)
+                t.pending, t.due_at, i.status, i.run_id, t.updated_at, i.retry_at,
+                (SELECT COUNT(*) FROM discord_messages m WHERE m.channel_id = t.channel_id AND m.deleted = 0) AS n
          FROM discord_tickets t LEFT JOIN clients cl ON cl.id = t.client_id LEFT JOIN commissions cm ON cm.id = t.commission_id LEFT JOIN inbox i ON i.id = t.inbox_id
          WHERE t.status != 'deleted' OR t.updated_at >= date('now', '-7 day')
          ORDER BY COALESCE(t.last_client_at, t.updated_at) DESC LIMIT 300",
@@ -618,7 +618,9 @@ pub fn view(c: &Connection, unanswered_hours: f64) -> R<Vec<Value>> {
         let problems = js(15)?;
         let pending: i64 = r.get(20)?;
         let unanswered = status == "open" && last_client.as_ref().is_some_and(|lc| last_team.as_ref().is_none_or(|lt| lc > lt));
+        let retry: Option<String> = r.get(25)?;
         let state = match inbox.as_deref() {
+            Some("pending") if retry.is_some() => "quota",
             Some("pending" | "processing") => "processing",
             Some("error") => "error",
             _ if pending > 0 => "waiting",
@@ -633,7 +635,7 @@ pub fn view(c: &Connection, unanswered_hours: f64) -> R<Vec<Value>> {
             "commission_status": r.get::<_, Option<String>>(11)?, "opener": r.get::<_, Option<String>>(12)?, "summary": r.get::<_, Option<String>>(13)?,
             "missing": missing, "problems": problems, "changes": js(16)?, "waiting_on": r.get::<_, Option<String>>(17)?,
             "last_client_at": last_client, "last_team_at": last_team, "pending": pending, "due_at": r.get::<_, Option<String>>(21)?, "state": state,
-            "run_id": r.get::<_, Option<i64>>(23)?, "updated_at": r.get::<_, String>(24)?, "messages": r.get::<_, i64>(25)?,
+            "run_id": r.get::<_, Option<i64>>(23)?, "updated_at": r.get::<_, String>(24)?, "messages": r.get::<_, i64>(26)?, "retry_at": retry,
             "unanswered": unanswered, "unanswered_long": unanswered && last_client.as_deref().is_some_and(|lc| lc < limit.as_str()),
             "url": discord::link(&r.get::<_, String>(2)?, &r.get::<_, String>(1)?),
         }))

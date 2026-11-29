@@ -5,6 +5,7 @@ use crate::error::*;
 const SERVICE: &str = "MisterCommissions";
 pub const OPENROUTER: &str = "openrouter_api_key";
 pub const DISCORD: &str = "discord_bot_token";
+pub const GEMINI: &str = "gemini_api_key";
 
 pub const SERVER_TOKEN: &str = "server_token";
 

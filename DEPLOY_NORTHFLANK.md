@@ -57,7 +57,7 @@ En el servicio: **Environment › Runtime variables**. Es mejor crear un **Secre
 | `DISCORD_BOT_TOKEN` | Token de tu bot (Developer Portal › Bot › Reset Token) |
 | `DISCORD_GUILD_ID` | ID del servidor MisterCrew (clic derecho en el servidor › Copiar ID) |
 | `DISCORD_TICKET_CATEGORY_IDS` | IDs de las categorías de tickets separados por comas, p. ej. `1234567890,9876543210` |
-| `OPENROUTER_API_KEY` | Tu API key de OpenRouter |
+| `MC_SECRET_GEMINI_API_KEY` | API key **gratuita** de Google Gemini (ver «IA gratuita» abajo) |
 | `TZ` | `America/Mexico_City` (zona horaria de fechas y del resumen diario) |
 
 **Conexión a PostgreSQL** (`DATABASE_URL`):
@@ -77,6 +77,25 @@ Guarda las variables y **reinicia** el servicio (*Restart*). En **Logs** debes v
 
 Comprobación: abre `https://TU-URL.code.run/health`. Responde con `"ok": true`, `"storage": "postgres"` y el estado del bot.
 
+### IA gratuita con Google Gemini
+
+El agente usa la **API oficial de Google Gemini** en su nivel gratuito (sin intermediarios), con el modelo Flash-Lite vigente.
+
+1. Entra a <https://aistudio.google.com/apikey> y pulsa **Create API key**. Elige *Create API key in new project*.
+2. **No actives la facturación** (Billing) en ese proyecto de Google Cloud. Sin facturación, Google no puede cobrar nada: al agotar la cuota gratuita solo responde «límite alcanzado».
+3. Copia la key en la variable `MC_SECRET_GEMINI_API_KEY` del secret group y reinicia el servicio.
+
+Protecciones que ya trae la app:
+
+- El modo **Exclusivamente gratuito** está activado por defecto. Solo admite modelos Flash-Lite de Gemini (o `:free` de OpenRouter) y bloquea cualquier modelo de pago antes de enviar nada.
+- Límites propios de **10 solicitudes por minuto y 200 por día**, editables en *Configuración › IA*, por debajo de la cuota gratuita.
+- Si la cuota se agota, los tickets y elementos de la bandeja quedan en una **cola persistente** (en la base). Se reintentan solos cuando Google la restablece (medianoche del Pacífico), sin duplicar clientes, comisiones ni tareas.
+- **Privacidad**: en el nivel gratuito Google puede usar el contenido para mejorar sus productos y revisores humanos pueden leerlo. Por eso:
+  - el servidor **no envía nada** hasta que un integrante acepta esa política en *Configuración › IA* (desde un escritorio conectado);
+  - antes de enviar, se quitan correos, teléfonos, números largos e identificadores de Discord.
+
+OpenRouter queda como alternativa opcional (variable `MC_SECRET_OPENROUTER_API_KEY`); en modo gratuito solo acepta modelos `:free`.
+
 ## 4. Conectar los escritorios
 
 En cada computadora, con MisterCommissions 1.3 o posterior:
@@ -90,7 +109,8 @@ En cada computadora, con MisterCommissions 1.3 o posterior:
    - Hazlo una sola vez, desde la computadora que tenga los datos buenos.
 5. Abre **Crear la cuenta de otro integrante** y crea la de tu compañero.
 6. **Segundo integrante**: en su computadora escribe la URL, inicia sesión con su cuenta y listo.
-7. Más abajo, en **Discord Integration**:
+7. En **Configuración › Inteligencia artificial**, deja *Google Gemini* y *Exclusivamente gratuito* activados. Pulsa **Verificar modelo**, lee la política de datos y **acéptala** para que el agente empiece a procesar.
+8. Más abajo, en **Discord Integration**:
    - pulsa **Leer servidores del bot** y luego **Detectar categorías y canales**;
    - revisa las categorías, los roles del equipo y el canal administrativo;
    - si quieres, usa **Importar tickets anteriores**.
@@ -125,5 +145,6 @@ La sesión dura 30 días y se guarda en el Administrador de credenciales de Wind
 | Bot en `error` (4014) | Activa *Message Content Intent* en el Developer Portal |
 | El escritorio dice «Sesión caducada» | Vuelve a iniciar sesión, o el `JWT_SECRET` cambió |
 | «storage»: «memoria» en `/health` | Falta `DATABASE_URL`: los datos se perderían al reiniciar |
+| Los tickets no se procesan y la bandeja dice «En cola» | Falta `MC_SECRET_GEMINI_API_KEY`, no se aceptó la política de datos en *Configuración › IA*, o se agotó la cuota diaria (se reintenta sola) |
 
 Guía del bot (permisos, invitación, comandos slash): [docs/DISCORD.md](docs/DISCORD.md).

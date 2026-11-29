@@ -396,6 +396,7 @@ pub fn run() {
             // Modo local: el bot y la cola funcionan mientras la app esté abierta; en modo remoto quedan en pausa.
             tauri::async_runtime::spawn(async move {
                 bot::spawn(st.clone());
+                agent_cmds::spawn_inbox_ticker(st.clone());
                 agent_cmds::spawn_inbox(st);
             });
             Ok(())

@@ -10,6 +10,7 @@
   import ListInput from "../components/ListInput.svelte";
   import DiscordSettings from "../components/DiscordSettings.svelte";
   import ServerSettings from "../components/ServerSettings.svelte";
+  import AiProvider from "../components/AiProvider.svelte";
 
   let tab = $state<string>(app.pageArgs.tab ?? "general");
   let backups: Row[] = $state([]);
@@ -38,15 +39,6 @@
   async function set(k: string, v: unknown, msg = "Ajuste guardado") {
     await run(setSetting(k, v), msg);
   }
-  async function saveKey() {
-    if ((await run(api.call("ai_set_key", { key }), "API key guardada en el almacén seguro del sistema")) !== undefined) { key = ""; bump(); }
-  }
-  async function clearKey() {
-    if (await ask("¿Eliminar la API key de OpenRouter del almacén de credenciales?", { title: "Eliminar API key", kind: "warning" })) {
-      await run(api.call("ai_clear_key"), "API key eliminada");
-      bump();
-    }
-  }
   async function saveMember(m: Row) {
     const weekday_hours = m.weekday_hours.map((h: any) => Math.max(0, Math.min(24, Number(h) || 0)));
     await run(api.save("members", { id: m.id, name: m.name, skills: m.skills, color: m.color, discord_id: m.discord_id?.trim() || null, max_week_hours: m.max_week_hours || null, weekday_hours }), "Integrante guardado");
@@ -61,9 +53,6 @@
       await run(api.del("members", m.id));
       bump();
     }
-  }
-  async function checkModel() {
-    check = await run(api.call("ai_check"));
   }
   async function backupNow() {
     const p = await run(api.call<string>("backup_now"), "Copia de seguridad creada");
@@ -166,27 +155,8 @@
         {/each}
       </div>
     {:else if tab === "ai"}
-      <div class="card col">
-        <h3 style="margin: 0">OpenRouter</h3>
-        <p class="small muted" style="margin: 0">La API key se guarda en el Administrador de credenciales de {app.info?.platform === "windows" ? "Windows" : "tu sistema"}: nunca en la base de datos, archivos de configuración, registros ni la interfaz.</p>
-        {#if ai?.has_key}
-          <div class="row"><span class="chip green"><Icon name="shield" size={12} />API key configurada</span><button class="btn sm danger" onclick={clearKey}>Eliminar</button></div>
-        {/if}
-        <div class="row"><input class="input" type="password" autocomplete="off" placeholder={ai?.has_key ? "Reemplazar API key…" : "sk-or-v1-…"} bind:value={key} /><button class="btn primary" disabled={!key.trim()} onclick={saveKey}>Guardar</button></div>
-        <div class="grid g2">
-          <label class="field"><span>Modelo</span><input class="input mono" value={app.settings.ai_model} onchange={(e) => set("ai_model", e.currentTarget.value.trim())} /></label>
-          <label class="field"><span>Límite de gasto mensual (USD)</span><input class="input num" value={app.settings.ai_limit_usd} onchange={(e) => set("ai_limit_usd", e.currentTarget.value.trim())} /></label>
-        </div>
-        {#if ai}<span class="small">Este mes: <b>${ai.month_spent}</b> de ${ai.limit} · {ai.month_requests} solicitudes</span>{/if}
-        <div class="row"><button class="btn" onclick={checkModel}><Icon name="check" size={14} />Validar compatibilidad del modelo</button></div>
-        {#if check}
-          <div class="alert {check.issues.length ? '' : 'green'} small col" style="gap: 2px; align-items: flex-start">
-            <span><b>{check.model.id}</b> · structured outputs: {check.model.structured_outputs ? "sí" : "no"} · herramientas: {check.model.tools ? "sí" : "no"} · imágenes: {check.model.images ? "sí" : "no"}{check.model.context_length ? ` · contexto ${check.model.context_length.toLocaleString("es-MX")} tokens` : ""}</span>
-            <span>Precio: ${(parseFloat(check.model.prompt_price) * 1e6).toFixed(3)} / M tokens de entrada · ${(parseFloat(check.model.completion_price) * 1e6).toFixed(3)} / M de salida</span>
-            {#each check.issues as i}<span>{i}</span>{/each}
-          </div>
-        {/if}
-        <div class="sep"></div>
+      <AiProvider />
+      <div class="card col" style="margin-top: 12px">
         <h3 style="margin: 0">Agente administrador</h3>
         <div class="grid g2">
           <label class="field"><span>Nivel de autonomía</span><select class="select" value={app.settings.autonomy} onchange={(e) => set("autonomy", e.currentTarget.value)}>
@@ -194,7 +164,7 @@
           <label class="check" style="align-self: end"><input type="checkbox" class="toggle" checked={app.settings.agent_daily_summary} onchange={(e) => set("agent_daily_summary", e.currentTarget.checked)} />Resumen diario redactado al abrir (solo si cambian los datos)</label>
         </div>
         <p class="tiny muted" style="margin: 0">Incluso en automático, cancelar comisiones, cambiar precios acordados o fechas prometidas espera tu aprobación. El agente no puede borrar datos, confirmar pagos, enviar mensajes, ejecutar SQL ni acceder a archivos.</p>
-        <p class="tiny muted">Las solicitudes usan JSON Schema estricto (CommissionExtractionV1) con <span class="mono">provider.require_parameters</span>, respuestas limitadas, caché local de resultados idénticos y sin peticiones en segundo plano.</p>
+        <p class="tiny muted">Las solicitudes usan JSON Schema (CommissionExtractionV1), respuestas limitadas, caché local de resultados idénticos y lotes con debounce para gastar la mínima cuota.</p>
       </div>
     {:else if tab === "integrations"}
       <ServerSettings />

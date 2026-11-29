@@ -448,52 +448,142 @@ pub fn receipt_add(st: St, payment_id: i64, path: String) -> R<Value> {
 
 // ---------- IA ----------
 
+/// Proveedor elegido: Gemini (API oficial, nivel gratuito; por defecto) u OpenRouter.
+pub fn provider(c: &Connection) -> ai::Provider {
+    if settings::get_str(c, "ai_provider").as_deref() == Some("openrouter") {
+        ai::Provider::OpenRouter
+    } else {
+        ai::Provider::Gemini
+    }
+}
+
+/// (modelo configurado del proveedor activo, límite mensual en USD).
 pub fn ai_settings(c: &Connection) -> (String, Decimal) {
-    let model = settings::get_str(c, "ai_model").unwrap_or_else(|| ai::DEFAULT_MODEL.into());
+    let model = match provider(c) {
+        ai::Provider::Gemini => settings::get_str(c, "gemini_model").unwrap_or_else(|| "auto".into()),
+        ai::Provider::OpenRouter => settings::get_str(c, "ai_model").unwrap_or_else(|| ai::DEFAULT_MODEL.into()),
+    };
     let limit = settings::get_str(c, "ai_limit_usd").and_then(|s| money::parse_dec(&s).ok()).unwrap_or(Decimal::new(2, 0));
     (model, limit)
 }
 
+fn bool_setting(c: &Connection, k: &str, default: bool) -> bool {
+    settings::get(c, k).and_then(|v| v.as_bool()).unwrap_or(default)
+}
+fn num_setting(c: &Connection, k: &str, default: f64) -> f64 {
+    settings::get(c, k).and_then(|v| v.as_f64()).unwrap_or(default)
+}
+
 pub async fn model_info(st: &AppState, client: &ai::Client, model: &str, force: bool) -> R<ai::ModelInfo> {
+    let tag = format!("{:?}:{model}", client.provider);
     if !force {
         if let Some((m, t)) = st.model.lock().ok().and_then(|g| g.clone()) {
-            if m.id == model && t.elapsed() < Duration::from_secs(6 * 3600) {
-                return Ok(m);
+            if let Some(resolved) = m.id.strip_prefix(&format!("{tag}=>")).map(String::from) {
+                if t.elapsed() < Duration::from_secs(6 * 3600) {
+                    return Ok(ai::ModelInfo { id: resolved, ..m });
+                }
             }
         }
     }
     let m = client.model_info(model).await?;
     if let Ok(mut g) = st.model.lock() {
-        *g = Some((m.clone(), Instant::now()));
+        // Caché por proveedor y modelo pedido («auto» incluido) → modelo resuelto.
+        *g = Some((ai::ModelInfo { id: format!("{tag}=>{}", m.id), ..m.clone() }, Instant::now()));
     }
     Ok(m)
 }
 
+fn key_for(p: ai::Provider) -> R<String> {
+    match p {
+        ai::Provider::Gemini => secrets::get_named(secrets::GEMINI)?.ok_or_else(|| AppError("Configura tu API key gratuita de Google Gemini en Configuración › Inteligencia artificial. El resto de la app funciona sin ella.".into())),
+        ai::Provider::OpenRouter => secrets::get()?.ok_or_else(|| AppError("Configura tu API key de OpenRouter en Configuración › Inteligencia artificial.".into())),
+    }
+}
+
 pub fn key() -> R<String> {
-    secrets::get()?.ok_or_else(|| AppError("Configura tu API key de OpenRouter en Configuración › Inteligencia artificial. El resto de la app funciona sin ella.".into()))
+    key_for(ai::Provider::OpenRouter)
+}
+
+/// ¿Hay API key para el proveedor activo?
+pub fn has_ai_key(c: &Connection) -> bool {
+    key_for(provider(c)).is_ok()
+}
+
+/// Solicitudes reales (no en caché) hechas hoy a Gemini.
+pub fn gemini_requests_today(c: &Connection) -> R<i64> {
+    Ok(c.query_row("SELECT COUNT(*) FROM ai_requests WHERE cached = 0 AND model LIKE 'gemini%' AND created_at >= ?", [format!("{}T00:00:00", schema::today())], |r| r.get(0))?)
+}
+
+/// Cliente listo para usar: proveedor y modelo verificados, modo «solo gratis», consentimiento de privacidad
+/// y límites de solicitudes. Toda llamada a la IA pasa por aquí.
+pub async fn ai_ready(st: &AppState, force: bool) -> R<ai::Client> {
+    let (p, model, free_only, ack, rpm, rpd, used) = {
+        let c = st.conn()?;
+        let p = provider(&c);
+        (p, ai_settings(&c).0, bool_setting(&c, "ai_free_only", true), bool_setting(&c, "ai_privacy_ack", false), num_setting(&c, "ai_rpm", 10.0) as u32, num_setting(&c, "ai_rpd", 200.0) as i64, gemini_requests_today(&c)?)
+    };
+    let key = key_for(p)?;
+    let mut client = match p {
+        ai::Provider::Gemini => {
+            if !ack {
+                return err("Antes de enviar datos a Gemini acepta su política de datos en Configuración › Inteligencia artificial (en el nivel gratuito Google puede usar el contenido para mejorar sus productos y revisarlo manualmente).");
+            }
+            if used >= rpd {
+                return err(format!("[cuota-diaria] Se alcanzó el límite diario configurado ({rpd} solicitudes a Gemini). Lo pendiente queda en cola hasta mañana."));
+            }
+            let mut c = ai::Client::gemini(ai::GEMINI_BASE, &key)?;
+            c.rpm = rpm;
+            c
+        }
+        ai::Provider::OpenRouter => ai::Client::new(ai::BASE_URL, &key)?,
+    };
+    let info = model_info(st, &client, &model, force).await?;
+    if free_only {
+        ai::guard_free(p, &info)?;
+    }
+    client.model = info.id.clone();
+    client.info = Some(info);
+    Ok(client)
 }
 
 pub fn ai_status(st: St) -> R<Value> {
     let c = st.conn()?;
     let (model, limit) = ai_settings(&c);
     let (spent, n) = ai::month_spent(&c)?;
-    let has_key = secrets::get().map(|k| k.is_some()).unwrap_or(false);
-    let info = st.model.lock().ok().and_then(|g| g.as_ref().map(|m| m.0.clone()));
-    Ok(json!({"has_key": has_key, "model": model, "limit": money::s2(limit), "month_spent": spent.round_dp(6).to_string(), "month_requests": n, "model_info": info}))
+    let p = provider(&c);
+    let has_key = key_for(p).is_ok();
+    let info = st.model.lock().ok().and_then(|g| g.as_ref().map(|m| m.0.clone())).map(|mut m| {
+        m.id = m.id.split_once("=>").map(|x| x.1.to_string()).unwrap_or(m.id);
+        m
+    });
+    Ok(json!({
+        "provider": if p == ai::Provider::Gemini { "gemini" } else { "openrouter" }, "has_key": has_key,
+        "has_gemini_key": key_for(ai::Provider::Gemini).is_ok(), "has_openrouter_key": key_for(ai::Provider::OpenRouter).is_ok(),
+        "model": model, "limit": money::s2(limit), "month_spent": spent.round_dp(6).to_string(), "month_requests": n, "model_info": info,
+        "free_only": bool_setting(&c, "ai_free_only", true), "privacy_ack": bool_setting(&c, "ai_privacy_ack", false),
+        "rpm": num_setting(&c, "ai_rpm", 10.0), "rpd": num_setting(&c, "ai_rpd", 200.0), "gemini_today": gemini_requests_today(&c)?,
+        "queued": c.query_row("SELECT COUNT(*) FROM inbox WHERE status = 'pending' AND deleted_at IS NULL", [], |r| r.get::<_, i64>(0))?,
+        "retry_at": c.query_row("SELECT MIN(retry_at) FROM inbox WHERE status = 'pending' AND retry_at IS NOT NULL AND deleted_at IS NULL", [], |r| r.get::<_, Option<String>>(0))?,
+    }))
 }
 
-pub fn ai_set_key(key: String) -> R<()> {
-    secrets::set(&key)
+pub fn ai_set_key(key: String, provider: Option<String>) -> R<()> {
+    match provider.as_deref() {
+        Some("gemini") => secrets::set_named(secrets::GEMINI, &key),
+        _ => secrets::set(&key),
+    }
 }
 
-pub fn ai_clear_key() -> R<()> {
-    secrets::clear()
+pub fn ai_clear_key(provider: Option<String>) -> R<()> {
+    match provider.as_deref() {
+        Some("gemini") => secrets::clear_named(secrets::GEMINI),
+        _ => secrets::clear(),
+    }
 }
 
 pub async fn ai_check(st: St<'_>) -> R<Value> {
-    let model = ai_settings(&*st.conn()?).0;
-    let client = ai::Client::new(ai::BASE_URL, &secrets::get()?.unwrap_or_default())?;
-    let m = model_info(&st, &client, &model, true).await?;
+    let client = ai_ready(st, true).await?;
+    let m = client.info.clone().ok_or("Sin información del modelo.")?;
     let mut issues = Vec::new();
     if !m.structured_outputs || !m.response_format {
         issues.push("El modelo no admite salidas estructuradas (json_schema estricto); Smart Commission Import no funcionará.");
@@ -523,15 +613,13 @@ pub async fn ai_extract(st: St<'_>, text: String, image: Option<String>) -> R<Va
             return err("La imagen debe ser PNG, JPG o WebP de menos de 5 MB.");
         }
     }
-    let key = key()?;
-    let (model, limit, cats) = {
+    let client = ai_ready(st, false).await?;
+    let (model, info) = (client.model.clone(), client.info.clone().ok_or("Sin información del modelo.")?);
+    let (limit, cats) = {
         let c = st.conn()?;
-        let (m, l) = ai_settings(&c);
-        (m, l, categories(&c)?)
+        (ai_settings(&c).1, categories(&c)?)
     };
     let catset: HashSet<i64> = cats.iter().map(|c| c.0).collect();
-    let client = ai::Client::new(ai::BASE_URL, &key)?;
-    let info = model_info(&st, &client, &model, false).await?;
     if !(info.structured_outputs && info.response_format) {
         return err(format!("El modelo «{model}» no admite JSON Schema estricto; elige otro en Configuración › IA."));
     }
@@ -625,11 +713,11 @@ pub async fn ai_assist(st: St<'_>, action: String, commission_id: Option<i64>, t
     if ["translate", "reply", "scope"].contains(&action.as_str()) && text.trim().is_empty() {
         return err("Esta acción necesita el texto del cliente.");
     }
-    let key = key()?;
+    let client = ai_ready(st, false).await?;
     let lang = if lang.as_deref() == Some("en") { "inglés" } else { "español" };
     let (model, limit, user) = {
         let c = st.conn()?;
-        let (m, l) = ai_settings(&c);
+        let (m, l) = (client.model.clone(), ai_settings(&c).1);
         let mut ctx = match commission_id {
             Some(id) => ai::commission_context(&c, id, with_money)?,
             None => json!({}),
@@ -659,8 +747,7 @@ pub async fn ai_assist(st: St<'_>, action: String, commission_id: Option<i64>, t
         }
         (m, l, u)
     };
-    let client = ai::Client::new(ai::BASE_URL, &key)?;
-    let info = model_info(&st, &client, &model, false).await?;
+    let info = client.info.clone().ok_or("Sin información del modelo.")?;
     let est = ai::estimate_cost(user.len() + ai::ASSIST_SYSTEM.len(), max_tokens, &info);
     let h = ai::hash(&["assist", &action, &model, &user]);
     {

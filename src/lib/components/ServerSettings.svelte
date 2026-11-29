@@ -80,7 +80,7 @@
       <button class:on={remote} onclick={() => !remote && toRemote()}>Remoto</button>
     </div>
   </div>
-  <p class="small muted" style="margin: 0">En modo remoto este escritorio trabaja sobre la base central del servidor (Northflank + PostgreSQL), donde el bot de Discord y el agente funcionan 24/7. Los dos integrantes ven lo mismo y los cambios se sincronizan solos. El bot y la cola local se detienen para no duplicar trabajo. Los secretos (Discord, OpenRouter, PostgreSQL) solo existen en el servidor.</p>
+  <p class="small muted" style="margin: 0">En modo remoto este escritorio trabaja sobre la base central del servidor (Northflank + PostgreSQL), donde el bot de Discord y el agente funcionan 24/7. Los dos integrantes ven lo mismo y los cambios se sincronizan solos. El bot y la cola local se detienen para no duplicar trabajo. Los secretos (Discord, Gemini, PostgreSQL) solo existen en el servidor.</p>
 
   <div class="row wrap">
     <input class="input" style="max-width: 340px" placeholder="https://tu-servicio.code.run" bind:value={url} />

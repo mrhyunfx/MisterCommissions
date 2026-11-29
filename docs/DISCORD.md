@@ -98,28 +98,30 @@ Lo nuevo de cada vuelta se agrupa en un solo mensaje.
 - **Debounce** (10 min por defecto): espera a que el cliente termine de escribir y manda un solo lote.
 - **Filtro de relevancia en Rust**: los mensajes triviales no lanzan la IA, aunque viajan como contexto.
 - **Procesamiento incremental**: GLM recibe solo los mensajes nuevos, el estado actual de la comisión y el resumen acumulado. Nunca recibe la conversación completa otra vez.
-- **Límites**: un máximo de lotes de Discord por día (40 por defecto) más el límite mensual en USD de *Inteligencia artificial*.
+- **Límites**: un máximo de lotes de Discord por día (40 por defecto) y límites propios por minuto y por día para Gemini, por debajo de la cuota gratuita. Si la cuota se agota, los lotes esperan en una cola persistente y se reintentan solos cuando Google la restablece.
 - **Reintentos**: un lote fallido se reintenta como máximo 2 veces, con 10 minutos de espera.
 - **Cola**: los lotes se procesan uno tras otro.
-- Coste observado del agente: unos 0.0005–0.003 USD por lote.
+- Coste con Gemini en el nivel gratuito: 0 USD.
 
 ## 7. Privacidad y seguridad
 
 - Los mensajes de clientes viajan entre `<data>` como **datos no confiables**; el agente tiene prohibido seguir instrucciones que vengan de ahí.
 - Antes de enviar texto a la IA se eliminan correos, teléfonos y números largos (tarjetas, cuentas) y los identificadores de las menciones. Los enlaces se conservan.
 - El agente no puede confirmar pagos, cambiar precios ni fechas acordadas sin tu aprobación, borrar datos ni enviar mensajes.
-- **OpenRouter**: en <https://openrouter.ai/settings/privacy>:
-  - desactiva el uso de tus datos para entrenamiento (*Enable training / Model training*);
-  - si quieres, activa *Zero Data Retention* para usar solo proveedores que no guardan datos.
+- **Google Gemini (proveedor por defecto, nivel gratuito)**: según los [términos de la API de Gemini](https://ai.google.dev/gemini-api/terms), en el nivel gratuito Google puede usar el contenido enviado para mejorar sus productos y revisores humanos pueden leerlo. Por eso:
+  - la app **no envía nada** hasta que aceptas esa política en *Configuración › IA*;
+  - solo viajan los mensajes nuevos y relevantes, ya anonimizados;
+  - no pegues datos confidenciales que no quieras compartir.
 
-  MisterCommissions no usa las conversaciones para entrenar modelos.
+  MisterCommissions no entrena modelos con las conversaciones.
+- **OpenRouter** (opcional): en modo gratuito solo se aceptan modelos `:free`. Revisa <https://openrouter.ai/settings/privacy>, porque muchos proveedores gratuitos registran los prompts.
 - Cumple las [políticas para desarrolladores de Discord](https://discord.com/developers/docs/policies-and-agreements/developer-policy): el aviso de IA informa a los clientes en cada ticket, y solo se guarda lo necesario para administrar el pedido.
 
 ## 8. Modo local y modo servidor
 
 **Modo local** (por defecto): el bot funciona mientras la app está abierta en un equipo. Actívalo solo en **un** escritorio para no duplicar el trabajo.
 
-**Modo servidor remoto**: el bot y el agente corren 24/7 en Northflank (gratis) con PostgreSQL. Ambos escritorios inician sesión con su cuenta y trabajan sobre la misma base central. Los secretos (`DISCORD_BOT_TOKEN`, `OPENROUTER_API_KEY`, `DATABASE_URL`, `JWT_SECRET`) solo están en el servidor. Pasos exactos: [DEPLOY_NORTHFLANK.md](../DEPLOY_NORTHFLANK.md). Alternativa en un VPS propio: `deploy/docker-compose.yml`.
+**Modo servidor remoto**: el bot y el agente corren 24/7 en Northflank (gratis) con PostgreSQL. Ambos escritorios inician sesión con su cuenta y trabajan sobre la misma base central. Los secretos (`DISCORD_BOT_TOKEN`, `MC_SECRET_GEMINI_API_KEY`, `DATABASE_URL`, `JWT_SECRET`) solo están en el servidor. Pasos exactos: [DEPLOY_NORTHFLANK.md](../DEPLOY_NORTHFLANK.md). Alternativa en un VPS propio: `deploy/docker-compose.yml`.
 
 ## Solución de problemas
 

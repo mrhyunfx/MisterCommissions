@@ -361,7 +361,7 @@ pub async fn run(st: &AppState, client: &ai::Client, input: RunInput) -> R<Value
 async fn run_inner(st: &AppState, client: &ai::Client, input: RunInput) -> R<Value> {
     let (model, limit, mode, sys, ctx, run_id) = {
         let c = st.conn()?;
-        let model = settings::get_str(&c, "ai_model").unwrap_or_else(|| ai::DEFAULT_MODEL.into());
+        let model = if client.model.is_empty() { settings::get_str(&c, "ai_model").unwrap_or_else(|| ai::DEFAULT_MODEL.into()) } else { client.model.clone() };
         let limit = settings::get_str(&c, "ai_limit_usd").and_then(|s| crate::money::parse_dec(&s).ok()).unwrap_or(Decimal::new(2, 0));
         let mode = mode(&c);
         let sys = system_prompt(&mode, &settings::get_str(&c, "default_currency").unwrap_or_else(|| "USD".into()));
@@ -372,7 +372,8 @@ async fn run_inner(st: &AppState, client: &ai::Client, input: RunInput) -> R<Val
         )?;
         (model, limit, mode, sys, ctx, c.last_insert_rowid())
     };
-    let text: String = input.text.chars().take(ai::MAX_INPUT_CHARS).collect();
+    // Privacidad: lo que llega de clientes (bandeja, Discord) va sin correos, teléfonos ni números largos.
+    let text: String = if input.source == "chat" { input.text.clone() } else { crate::tickets::scrub(&input.text) }.chars().take(ai::MAX_INPUT_CHARS).collect();
     let body_text = if input.source == "chat" {
         format!("{ctx}\nInstrucción del usuario:\n{text}")
     } else {
@@ -392,7 +393,7 @@ async fn run_inner(st: &AppState, client: &ai::Client, input: RunInput) -> R<Val
     let (mut pt, mut ct, mut cost, mut calls, mut turns) = (0i64, 0i64, Decimal::ZERO, 0usize, 0usize);
     let mut summary = String::new();
     let mut error: Option<String> = None;
-    let info = ai::ModelInfo { id: model.clone(), structured_outputs: true, response_format: true, tools: true, images: true, prompt_price: Decimal::new(15, 8), completion_price: Decimal::new(5, 7), context_length: None };
+    let info = client.info.clone().unwrap_or(ai::ModelInfo { id: model.clone(), structured_outputs: true, response_format: true, tools: true, images: true, prompt_price: Decimal::new(15, 8), completion_price: Decimal::new(5, 7), context_length: None });
     while turns < MAX_TURNS {
         turns += 1;
         let size: usize = messages.iter().map(|m| m.to_string().len()).sum::<usize>() + 9000;
@@ -473,6 +474,12 @@ async fn run_inner(st: &AppState, client: &ai::Client, input: RunInput) -> R<Val
             "needs_approval" => "needs_input",
             _ => "processed",
         };
+        // Cuota gratuita agotada: el elemento vuelve a la cola persistente y se reintenta después (sin duplicar:
+        // las herramientas de creación detectan lo que ya se hizo).
+        if let Some(at) = error.as_deref().and_then(ai::quota_retry_at) {
+            c.execute("UPDATE inbox SET status = 'pending', retry_at = ?, summary = ?, run_id = ?, updated_at = ? WHERE id = ?", params![at, error, run_id, schema::now(), iid])?;
+            return Ok(run_view(&c, run_id)?);
+        }
         c.execute(
             "UPDATE inbox SET status = ?, summary = ?, run_id = ?, commission_id = COALESCE(?, commission_id), client_id = COALESCE(?, client_id), updated_at = ? WHERE id = ?",
             params![ist, if summary.is_empty() { error.clone() } else { Some(summary.clone()) }, run_id, cid, clid, schema::now(), iid],

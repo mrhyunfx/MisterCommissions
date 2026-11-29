@@ -67,6 +67,7 @@ async fn main() {
     }
     bot::spawn(st.clone());
     agent_cmds::spawn_inbox(st.clone());
+    agent_cmds::spawn_inbox_ticker(st.clone());
     let p = srv.clone();
     tokio::spawn(async move {
         loop {
