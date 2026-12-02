@@ -13,7 +13,7 @@
     cancelled: ["cancelled"],
     all: null,
   };
-  const GROUP_LABEL: [string, string][] = [["active", "Activas"], ["pending", "Pendientes"], ["finished", "Finalizadas"], ["paused", "Pausadas"], ["cancelled", "Canceladas"], ["all", "Todas"]];
+  const GROUP_LABEL: [string, string][] = [["active", "Activas"], ["pending", "Pendientes"], ["finished", "Finalizadas"], ["paused", "Pausados"], ["cancelled", "Canceladas"], ["all", "Todas"]];
 
   // Anchos de columna ajustables arrastrando el borde del encabezado (se recuerdan en este equipo).
   const DEFAULT_W = [96, 180, 110, 96, 104, 112, 92, 92, 92, 84];

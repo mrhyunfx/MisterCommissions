@@ -1,17 +1,17 @@
-/* MisterCommissions: sala de montaje. Negro AMOLED, superficies azuladas, acento azul.
+/* MisterCommissions: carbón neutro (sin negro puro), bordes de 1px casi invisibles, un solo acento azul.
    Dos familias: Bahnschrift (DIN, como una claqueta) para títulos y cifras; Segoe UI Variable para leer. */
 :root {
-  --bg: #000;
-  --surface: #0a0c12;
-  --surface-2: #11141d;
-  --surface-3: #1a1e2a;
-  --line: rgba(160, 178, 220, 0.09);
-  --line-strong: rgba(160, 178, 220, 0.18);
-  --text: #eef0f7;
-  --text-2: #bcc1d1;
-  --muted: #858b9e;
-  --hover: rgba(160, 178, 220, 0.07);
-  --active: rgba(160, 178, 220, 0.12);
+  --bg: #111214;
+  --surface: #181a1f;
+  --surface-2: #1e2126;
+  --surface-3: #272a31;
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.13);
+  --text: #eceef2;
+  --text-2: #b9bdc7;
+  --muted: #858a96;
+  --hover: rgba(255, 255, 255, 0.05);
+  --active: rgba(255, 255, 255, 0.09);
   --blue: #2f6bff;
   --blue-2: #79a2ff;
   --blue-soft: rgba(47, 107, 255, 0.16);
@@ -27,7 +27,7 @@
   --violet-soft: rgba(166, 140, 255, 0.14);
   --teal: #2ec9c0;
   --teal-soft: rgba(46, 201, 192, 0.14);
-  --gray-soft: rgba(160, 170, 195, 0.13);
+  --gray-soft: rgba(255, 255, 255, 0.08);
   --shadow: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--line);
   --radius: 14px;
   --radius-sm: 9px;
@@ -41,7 +41,7 @@
   --z-palette: 80;
   --z-toast: 90;
   /* Superficie opaca para menús y paneles flotantes: nunca deja ver lo de detrás. */
-  --elevated: #141823;
+  --elevated: #1e2126;
   --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "Cantarell", sans-serif;
   --display: "Bahnschrift", "DIN Alternate", "Barlow", "Roboto Condensed", "DejaVu Sans Condensed", sans-serif;
   --mono: var(--font);

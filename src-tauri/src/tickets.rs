@@ -129,7 +129,8 @@ pub fn clean_name(cfg: &Cfg, name: &str) -> String {
 /// Grupo de un estado: los subestados (p. ej. «En revisión» dentro de «En proceso») no se pisan.
 pub fn group(status: &str) -> u8 {
     match status {
-        "in_progress" | "in_review" | "changes_requested" | "paused" => 1,
+        "in_progress" | "in_review" | "changes_requested" => 1,
+        "paused" => 4, // grupo propio: ⬜ debe poder pausar una comisión en proceso y 🟧 reanudarla
         "finished" | "delivered" => 2,
         "cancelled" => 3,
         _ => 0,
@@ -881,13 +882,17 @@ mod tests {
         let mut c = cfg();
         // Valores por defecto de la app: ✅ finalizada, 🟧 en proceso, sin emoji pendiente (en cola).
         let d = Cfg::load(&conn);
-        assert_eq!(d.status_rules, vec![("✅".to_string(), "finished".to_string()), ("🟧".to_string(), "in_progress".to_string())]);
+        assert_eq!(
+            d.status_rules,
+            vec![("✅".to_string(), "finished".to_string()), ("🟧".to_string(), "in_progress".to_string()), ("⬜".to_string(), "paused".to_string())]
+        );
         c.status_rules = d.status_rules.clone();
         c.status_default = d.status_default.clone();
         c.include = vec!["ticket-*".into()];
         assert_eq!(emoji_status(&c, "✅┃ticket-12").as_deref(), Some("finished"));
         assert_eq!(emoji_status(&c, "🟧ticket-12").as_deref(), Some("in_progress"));
         assert_eq!(emoji_status(&c, "ticket-12").as_deref(), Some("queued"));
+        assert_eq!(emoji_status(&c, "⬜ticket-12").as_deref(), Some("paused"));
         assert_eq!(clean_name(&c, "✅┃ticket-12"), "ticket-12");
         let map = HashMap::new();
         assert!(is_ticket(&c, &map, &ch("500", "✅-ticket-12", 0, Some("100"))), "los patrones de nombre ignoran el emoji");

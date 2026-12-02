@@ -78,7 +78,7 @@ pub const STATUS: Opts = &[
     ("in_progress", "En proceso"),
     ("in_review", "En revisión"),
     ("changes_requested", "Cambios solicitados"),
-    ("paused", "Pausada"),
+    ("paused", "Pausado"),
     ("finished", "Finalizada"),
     ("delivered", "Entregada"),
     ("cancelled", "Cancelada"),

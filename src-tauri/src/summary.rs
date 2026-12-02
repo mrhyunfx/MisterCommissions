@@ -91,7 +91,8 @@ pub fn summary(conn: &Connection, today: NaiveDate, since: Option<&str>) -> R<Va
     let comms: HashMap<i64, C> = st
         .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?))))?
         .collect::<Result<_, _>>()?;
-    let open = |s: &str| !["finished", "delivered", "cancelled"].contains(&s);
+    // Una comisión pausada no está abierta: no cuenta como activa ni genera atrasos, avisos o tareas.
+    let open = |s: &str| !["finished", "delivered", "cancelled", "paused"].contains(&s);
     let mut groups: HashMap<i64, Group> = HashMap::new();
     let mut add = |cid: i64, urgency: i64, item: Value| {
         let g = groups.entry(cid).or_default();
@@ -205,7 +206,7 @@ pub fn summary(conn: &Connection, today: NaiveDate, since: Option<&str>) -> R<Va
     let mut q = conn.prepare("SELECT id, name, color FROM members WHERE deleted_at IS NULL")?;
     let members: HashMap<i64, (String, Option<String>)> = q.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<Result<_, _>>()?;
     let late: HashMap<i64, bool> = plan.commissions.iter().map(|c| (c.id, c.late)).collect();
-    for t in plan.tasks.iter().filter(|t| t.start.is_some_and(|s| s <= horizon)).take(60) {
+    for t in plan.tasks.iter().filter(|t| t.start.is_some_and(|s| s <= horizon) && comms.get(&t.commission_id).is_none_or(|c| c.2 != "paused")).take(60) {
         let m = t.member_id.and_then(|id| members.get(&id));
         let start = t.start.unwrap_or(today);
         let urg = if late.get(&t.commission_id) == Some(&true) { 80 } else if start <= today { 55 } else { 30 - (start - today).num_days().min(7) };
@@ -234,6 +235,9 @@ pub fn summary(conn: &Connection, today: NaiveDate, since: Option<&str>) -> R<Va
     let focus: Vec<Value> = todo
         .iter()
         .filter_map(|g| {
+            if g["status"] == label("paused") {
+                return None;
+            }
             let items = g["items"].as_array()?;
             let first = items.iter().find(|i| immediate(i))?;
             Some(json!({"commission_id": g["commission_id"], "title": g["title"], "client": g["client"], "days_left": g["days_left"], "late": g["late"],
@@ -282,6 +286,7 @@ pub fn summary(conn: &Connection, today: NaiveDate, since: Option<&str>) -> R<Va
                 "in_progress" | "in_review" => groups.push("progress"),
                 "changes_requested" => groups.push("changes"),
                 "finished" | "delivered" => groups.push("done"),
+                "paused" => groups.push("paused"),
                 _ => {}
             }
             if is_open && (awaiting || unanswered.contains(id)) {
@@ -409,6 +414,14 @@ mod tests {
         assert_eq!(focus[0]["title"], "Lyric Nova", "una acción por comisión, la más urgente primero");
         assert!(focus.iter().all(|f| f["item"]["bucket"] != "later" && f["item"]["bucket"] != "blocked"), "{focus:?}");
         assert_eq!(s["next_due"]["id"], cid);
+
+        // Pausado: ni activa, ni atrasada, ni en «Qué hacer hoy», ni avisos.
+        c.execute("UPDATE commissions SET status = 'paused', due_date = '2000-01-01' WHERE id = ?", [cid]).unwrap();
+        let s = summary(&c, today, None).unwrap();
+        assert_eq!(s["active"].as_u64(), Some(1));
+        assert!(s["focus"].as_array().unwrap().iter().all(|f| f["commission_id"] != cid));
+        assert!(s["alerts"].as_array().unwrap().iter().all(|a| !a["key"].as_str().unwrap_or("").contains(&format!(":{cid}"))));
+        assert!(s["commissions"].as_array().unwrap().iter().find(|x| x["id"] == cid).unwrap()["groups"].as_array().unwrap().contains(&json!("paused")));
     }
 
     #[test]

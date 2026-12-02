@@ -27,7 +27,7 @@
   import AgentPanel from "./lib/components/AgentPanel.svelte";
   import { startAgentEvents } from "./lib/agent.svelte";
   import { applyLook, applyScale, checkAlerts, ms, prefs } from "./lib/prefs.svelte";
-  import { fly } from "svelte/transition";
+  import { fly, fade } from "svelte/transition";
 
   // Tres secciones: lo demás vive en el panel lateral de cada comisión o en Configuración.
   // Las páginas antiguas siguen existiendo para el buscador (Ctrl+K).
@@ -230,6 +230,7 @@
     </main>
 
     {#if app.drawer}
+      <button class="drawer-bg" aria-label="Cerrar el detalle" tabindex="-1" onclick={() => (app.drawer = null)} transition:fade={{ duration: prefs.animations ? 180 : 0 }}></button>
       {#key app.drawer.id}
         <section class="drawer" style="width: {drawerW}px" in:fly={{ x: ms(40), duration: prefs.animations ? 260 : 0, opacity: 0 }}>
           <div class="handle" role="separator" aria-orientation="vertical" onpointerdown={startResize}></div>
@@ -291,7 +292,8 @@
   .timer .mono { color: var(--orange); }
   .link { all: unset; cursor: pointer; max-width: 180px; }
   .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--orange); flex: none; }
-  .drawer { position: fixed; right: 0; top: 0; bottom: 0; z-index: var(--z-drawer); max-width: calc(100% - 68px); border-left: 1px solid var(--line-strong); background: var(--surface); box-shadow: -24px 0 60px rgba(0, 0, 0, 0.5); display: flex; flex-direction: column; }
+  .drawer-bg { position: fixed; inset: 0; z-index: calc(var(--z-drawer) - 1); border: 0; padding: 0; background: rgba(0, 0, 0, 0.32); cursor: default; }
+  .drawer { position: fixed; right: 0; top: 0; bottom: 0; z-index: var(--z-drawer); min-width: 0; max-width: calc(100% - 68px); border-left: 1px solid var(--line-strong); background: var(--surface); box-shadow: -24px 0 60px rgba(0, 0, 0, 0.5); display: flex; flex-direction: column; overflow: hidden; overscroll-behavior: contain; }
   .handle { position: absolute; left: -3px; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 3; }
   .handle:hover { background: var(--blue-soft); }
   .toasts { position: fixed; right: 18px; bottom: 18px; z-index: var(--z-toast); display: flex; flex-direction: column; gap: 8px; align-items: flex-end; pointer-events: none; }

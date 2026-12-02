@@ -38,7 +38,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("discord_team_roles", "[]"),
     ("discord_admin_channel", "\"\""),
     ("discord_rules", r#"{"include":[],"exclude":["transcript*","*-logs","ticket-logs"],"closed":["closed-*","cerrado-*","*-closed"],"bots":[]}"#),
-    ("discord_status_map", r#"{"rules":[{"emoji":"✅","status":"finished"},{"emoji":"🟧","status":"in_progress"}],"default":"queued"}"#),
+    ("discord_status_map", r#"{"rules":[{"emoji":"✅","status":"finished"},{"emoji":"🟧","status":"in_progress"},{"emoji":"⬜","status":"paused"}],"default":"queued"}"#),
     ("discord_debounce_min", "1"),
     ("discord_max_runs_day", "40"),
     ("discord_ai_notice", "true"),
@@ -48,7 +48,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
 ];
 
 /// Claves que solo escribe la app (no la interfaz).
-const INTERNAL: &[&str] = &["notified", "discord_cursor", "brief_cache", "discord_since", "team_skills_seeded", "env_applied", "defaults_v6"];
+const INTERNAL: &[&str] = &["notified", "discord_cursor", "brief_cache", "discord_since", "team_skills_seeded", "env_applied", "defaults_v6", "defaults_v7"];
 
 fn snowflake(v: &Value) -> bool {
     v.as_str().is_some_and(|s| (15..=22).contains(&s.len()) && s.chars().all(|c| c.is_ascii_digit()))

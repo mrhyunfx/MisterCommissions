@@ -660,7 +660,25 @@ pub fn seed(conn: &Connection) -> R<()> {
     }
     seed_members(conn)?;
     seed_skills(conn)?;
-    defaults_v6(conn)
+    defaults_v6(conn)?;
+    defaults_v7(conn)
+}
+
+/// Una sola vez: añade la regla ⬜ → Pausado al mapa de emojis de Discord de las instalaciones existentes.
+fn defaults_v7(conn: &Connection) -> R<()> {
+    use crate::settings;
+    if settings::get(conn, "defaults_v7").is_some() {
+        return Ok(());
+    }
+    if let Some(mut map) = settings::get(conn, "discord_status_map") {
+        let mut rules = map["rules"].as_array().cloned().unwrap_or_default();
+        if rules.len() < 12 && !rules.iter().any(|r| r["emoji"] == "⬜") {
+            rules.push(json!({"emoji": "⬜", "status": "paused"}));
+            map["rules"] = json!(rules);
+            settings::set_internal(conn, "discord_status_map", &map)?;
+        }
+    }
+    settings::set_internal(conn, "defaults_v7", &json!(true))
 }
 
 /// Una sola vez: límites iniciales de la cuota gratuita (5/min, 50/día), agrupación de Discord de 1 minuto y

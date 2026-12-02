@@ -147,7 +147,7 @@
 {#if c}
   <header class="dh">
     <div class="banner">
-      <Cover {id} version={card?.cover_v} icon={card?.icon} color={card?.color} />
+      <Cover {id} version={card?.cover_v} />
       <div class="tools">
         <button class="icon-btn" title="Cambiar portada" aria-label="Cambiar portada" onclick={() => pickImage("commission", id)}><Icon name="camera" /></button>
         {#if card?.cover_v}<button class="icon-btn" title="Quitar portada" aria-label="Quitar portada" onclick={() => removeImage("commission", id)}><Icon name="undo" /></button>{/if}

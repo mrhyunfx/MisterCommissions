@@ -45,7 +45,11 @@
     Object.assign(keep, { group, member, type, due });
   });
 
-  const GROUPS: [string, string][] = [["all", "Todos"], ["pending", "Pendientes"], ["progress", "En proceso"], ["changes", "Cambios solicitados"], ["waiting", "Esperando respuesta"], ["late", "Atrasados"], ["done", "Terminados"]];
+  const GROUPS: [string, string][] = [["all", "Todos"], ["pending", "Pendientes"], ["progress", "En proceso"], ["changes", "Cambios solicitados"], ["waiting", "Esperando respuesta"], ["late", "Atrasados"], ["paused", "Pausados"], ["done", "Terminados"]];
+  const MAIN = ["all", "progress", "pending", "late"];
+  const LABEL = Object.fromEntries(GROUPS);
+  let more = $state(false);
+  const sub = $derived(!!(member || type || due));
   const list = $derived((s?.commissions ?? []) as any[]);
   const members = $derived([...new Set(list.map((c) => c.member?.name).filter(Boolean))].sort() as string[]);
   const types = $derived([...new Set(list.map((c) => c.type).filter(Boolean))].sort() as string[]);
@@ -117,7 +121,7 @@
     <section class="today" aria-label="Qué hacer hoy">
       <h2>Qué hacer hoy</h2>
       {#if !all}
-        {#each focus.slice(0, 4) as f (key(f.commission_id, f.item))}
+        {#each focus.slice(0, 3) as f (key(f.commission_id, f.item))}
           {@render row(f.commission_id, f.commission_id ? f.title : null, f.item)}
         {:else}
           <p class="calm"><Icon name="check" size={18} />Todo al día. Lo programado para más adelante está en el Calendario.</p>
@@ -133,7 +137,7 @@
         <span class="muted small">
           {s.tasks.now} {s.tasks.now === 1 ? "tarea para ahora" : "tareas para ahora"}, {s.tasks.later} más adelante, {s.tasks.blocked} {s.tasks.blocked === 1 ? "bloqueada" : "bloqueadas"} y {s.tasks.done} {s.tasks.done === 1 ? "terminada" : "terminadas"}.
         </span>
-        {#if rest.length > focus.slice(0, 4).length || all}<button class="lnk" onclick={() => (all = !all)}>{all ? "Ver solo lo de hoy" : "Ver todo lo pendiente"}</button>{/if}
+        {#if rest.length > focus.slice(0, 3).length || all}<button class="lnk" onclick={() => (all = !all)}>{all ? "Ver solo lo de hoy" : "Ver todo lo pendiente"}</button>{/if}
       </footer>
     </section>
 
@@ -163,14 +167,22 @@
 
   <div class="filters">
     <div class="chips" role="tablist" aria-label="Estado de las comisiones">
-      {#each GROUPS as [k, l]}
-        <button role="tab" aria-selected={group === k} class:on={group === k} class:warn={k === "late" && counts[k] > 0} onclick={() => (group = k)}>{l}<b>{counts[k]}</b></button>
+      {#each MAIN as k}
+        <button role="tab" aria-selected={group === k} class:on={group === k} onclick={() => (group = k)}>{LABEL[k]}<b>{counts[k]}</b></button>
       {/each}
+      <select class="select sm state" class:used={!MAIN.includes(group)} aria-label="Otros estados" value={MAIN.includes(group) ? "" : group} onchange={(e) => { const v = e.currentTarget.value; if (v) group = v; }}>
+        <option value="">Más…</option>
+        {#each GROUPS.filter(([k]) => !MAIN.includes(k)) as [k, l]}<option value={k}>{l} ({counts[k]})</option>{/each}
+      </select>
     </div>
     <div class="selects">
-      <select class="select sm" class:used={member} bind:value={member} aria-label="Integrante responsable"><option value="">Cualquier integrante</option>{#each members as m}<option value={m}>{m}</option>{/each}</select>
-      <select class="select sm" class:used={type} bind:value={type} aria-label="Tipo de comisión"><option value="">Cualquier tipo</option>{#each types as t}<option value={t}>{t}</option>{/each}</select>
-      <select class="select sm" class:used={due} bind:value={due} aria-label="Fecha de entrega"><option value="">Cualquier fecha</option><option value="past">Fecha pasada</option><option value="7">En 7 días</option><option value="30">En 30 días</option><option value="none">Sin fecha</option></select>
+      <button class="more" class:used={sub} onclick={() => (more = !more)} aria-expanded={more || sub}>Filtros{#if sub} · {[member, type, due].filter(Boolean).length}{/if}</button>
+      {#if more || sub}
+        <select class="select sm" class:used={member} bind:value={member} aria-label="Integrante responsable"><option value="">Integrante</option>{#each members as m}<option value={m}>{m}</option>{/each}</select>
+        <select class="select sm" class:used={type} bind:value={type} aria-label="Tipo de comisión"><option value="">Tipo</option>{#each types as t}<option value={t}>{t}</option>{/each}</select>
+        <select class="select sm" class:used={due} bind:value={due} aria-label="Fecha de entrega"><option value="">Fecha</option><option value="past">Fecha pasada</option><option value="7">En 7 días</option><option value="30">En 30 días</option><option value="none">Sin fecha</option></select>
+      {/if}
+      {#if filtered}<button class="more" onclick={clear}>Quitar</button>{/if}
     </div>
   </div>
 
@@ -200,10 +212,11 @@
 {/if}
 
 <style>
-  .head { margin-bottom: 20px; }
+  .head { margin-bottom: 12px; }
+  .head :global(h1) { font-size: 24px; }
   .head p { margin: 4px 0 0; }
-  .brief { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: stretch; }
-  .today { display: flex; flex-direction: column; min-width: 0; padding: 18px 20px 14px; border-radius: 18px; background: var(--surface); border: 1px solid var(--line); }
+  .brief { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 12px; align-items: stretch; }
+  .today { display: flex; flex-direction: column; min-width: 0; padding: 14px 18px 10px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line); }
   .today h2 { margin-bottom: 6px; }
   .full { max-height: 360px; overflow: auto; }
   .item { display: flex; align-items: center; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); min-width: 0; }
@@ -221,21 +234,21 @@
   .today footer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: auto; padding-top: 10px; }
   .lnk { border: 0; background: none; color: var(--blue-2); font-size: 13px; cursor: pointer; padding: 0; }
 
-  .figures { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr auto; gap: 12px; }
-  .next-due, .fig { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; text-align: left; color: inherit; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); cursor: pointer; transition: border-color 0.15s var(--ease), transform 0.12s var(--ease); }
+  .figures { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: 1fr auto; gap: 12px; min-width: 0; }
+  .next-due, .fig { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; text-align: left; color: inherit; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); cursor: pointer; transition: border-color 0.15s var(--ease), transform 0.12s var(--ease); }
   .next-due:disabled, .fig:disabled { cursor: default; }
   .next-due:not(:disabled):hover, .fig:not(:disabled):hover { border-color: var(--line-strong); }
   .next-due:not(:disabled):active, .fig:not(:disabled):active { transform: scale(0.98); }
-  .next-due { grid-column: 1 / -1; justify-content: center; padding: 16px 20px; background: linear-gradient(150deg, var(--blue-soft), var(--surface) 70%); }
+  .next-due { grid-column: 1 / -1; justify-content: center; padding: 12px 16px; }
   .next-due .name { max-width: 100%; font-weight: 600; }
-  .big { font-family: var(--display); font-size: 40px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
-  .big.dim { color: var(--muted); font-size: 28px; }
+  .big { font-family: var(--display); font-size: 30px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .big.dim { color: var(--muted); font-size: 22px; }
   .label { font-size: 13px; color: var(--muted); }
-  .fig { padding: 12px 16px; }
-  .fig .big { font-size: 30px; }
+  .fig { padding: 10px 14px; }
+  .fig .big { font-size: 24px; }
   .fig.alarm .big { color: var(--orange); }
 
-  .agent { margin: 14px 0 22px; display: flex; flex-direction: column; }
+  .agent { margin: 12px 0 4px; display: flex; flex-direction: column; }
   .examples { display: flex; gap: 6px; flex-wrap: wrap; max-height: 0; overflow: hidden; opacity: 0; transition: max-height 0.22s var(--ease), opacity 0.18s var(--ease); }
   .agent:focus-within .examples { max-height: 80px; opacity: 1; padding-top: 8px; }
   .ex { height: 28px; padding: 0 12px; border-radius: 14px; border: 1px solid var(--line-strong); background: transparent; color: var(--text-2); font-size: 12.5px; cursor: pointer; }
@@ -246,24 +259,28 @@
   .chips button { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 13px; border: 1px solid transparent; border-radius: 17px; background: transparent; color: var(--text-2); cursor: pointer; white-space: nowrap; transition: background-color 0.18s var(--ease), color 0.18s var(--ease), transform 0.1s var(--ease); }
   .chips button:hover { background: var(--hover); color: var(--text); }
   .chips button:active { transform: scale(0.96); }
-  .chips button.on { background: var(--text); color: var(--bg); font-weight: 600; }
-  .chips b { font-family: var(--display); font-weight: 600; font-size: 13px; opacity: 0.6; font-variant-numeric: tabular-nums; }
-  .chips .warn:not(.on) b { color: var(--red); opacity: 1; }
-  .selects { display: flex; gap: 8px; flex-wrap: wrap; }
-  .selects .select { width: 180px; }
-  .selects .used { border-color: var(--blue); }
+  .chips button.on { background: var(--surface-3); color: var(--text); font-weight: 600; }
+  .chips b { font-weight: 600; font-size: 12.5px; opacity: 0.6; font-variant-numeric: tabular-nums; }
+  .chips .state { width: 110px; height: 34px; border-radius: 17px; border-color: transparent; background-color: transparent; color: var(--text-2); }
+  .chips .state.used { background-color: var(--surface-3); color: var(--text); }
+  .selects { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .selects .select { width: 150px; }
+  .selects .used { border-color: var(--line-strong); color: var(--text); }
+  .more { height: 30px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; }
+  .more:hover, .more.used { color: var(--text); background: var(--hover); }
 
-  .grid-c { display: grid; grid-template-columns: repeat(auto-fill, minmax(262px, 1fr)); gap: 16px; }
-  .slot { min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 380px; }
+  .grid-c { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(262px, 100%), 1fr)); gap: 16px; align-items: stretch; }
+  .slot { display: flex; min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 380px; }
   .slot.enter { content-visibility: visible; animation: riseIn 0.28s var(--ease) both; }
   .skel { height: 340px; border-radius: 16px; background: var(--surface); }
   .changes { margin-top: 22px; color: var(--text-2); }
   .changes summary { cursor: pointer; font-size: 13px; }
   .changes p { margin: 6px 0; }
 
-  @media (max-width: 1080px) {
-    .brief { grid-template-columns: 1fr; }
-    .figures { grid-template-columns: 1.6fr 1fr 1fr; grid-template-rows: auto; }
+  /* 1180 px de ventana ≈ 900 px de contenido tras la barra lateral: por debajo, el resumen se apila. */
+  @media (max-width: 1180px) {
+    .brief { grid-template-columns: minmax(0, 1fr); }
+    .figures { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto; }
     .next-due { grid-column: auto; }
   }
 </style>

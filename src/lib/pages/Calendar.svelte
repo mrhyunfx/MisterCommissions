@@ -59,7 +59,7 @@
     ["pending", "Pendientes", ["received", "pending_confirmation", "awaiting_payment", "queued"]],
     ["progress", "En proceso", ["in_progress", "in_review"]],
     ["changes", "Cambios solicitados", ["changes_requested"]],
-    ["paused", "Pausadas", ["paused"]],
+    ["paused", "Pausados", ["paused"]],
     ["done", "Terminadas", ["finished", "delivered"]],
   ];
   const members = $derived([...new Set((overview?.plan.members ?? []).map((m: any) => m.name).concat(data.items.map((i) => i.member).filter(Boolean)))] as string[]);
